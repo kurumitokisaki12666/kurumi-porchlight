@@ -5,6 +5,9 @@ Wants=network-online.target
 
 [Service]
 Type=simple
+# 建议创建专用低权限系统用户运行：useradd -r -s /usr/sbin/nologin porchlight && chown -R porchlight:porchlight /opt/porchlight-platform
+User=porchlight
+Group=porchlight
 WorkingDirectory=/opt/porchlight-platform
 ExecStart=/usr/local/bin/node src/index.js
 Restart=on-failure
@@ -12,7 +15,13 @@ RestartSec=5
 # 租户子进程由平台监督；平台退出时一并清理
 KillMode=control-group
 TimeoutStopSec=15
-MemoryMax=2G
+MemoryMax=3G
+# 最小权限与文件系统隔离
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/opt/porchlight-platform/data
 
 [Install]
 WantedBy=multi-user.target

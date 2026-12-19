@@ -219,6 +219,10 @@ async function cmdBackup(ctx) {
 
 /** 安全广播：先展示目标人数并二次确认，发送时限速防 429 */
 async function cmdBroadcast(ctx) {
+  if (config.DISABLE_BROADCAST) {
+    ctx.reply('当前托管环境已关闭群发广播功能。', NO_HTML);
+    return;
+  }
   const text = (ctx.match || '').trim();
   if (!text) {
     ctx.reply('用法：/broadcast <要群发的公告内容>（发送前会弹窗确认目标人数）。', NO_HTML);

@@ -5,6 +5,11 @@ require('dotenv').config({ path: path.join(__dirname, '..', '.env') });
 
 const rootDir = path.join(__dirname, '..');
 
+function bool(v, def) {
+  if (v == null || v === '') return def;
+  return ['1', 'true', 'yes', 'on'].includes(String(v).toLowerCase());
+}
+
 function loadConfig(env = process.env) {
   const dataDirRaw = env.DATA_DIR || 'data';
   return {
@@ -14,6 +19,9 @@ function loadConfig(env = process.env) {
     maxTenants: Math.max(1, Number(env.MAX_TENANTS || 25) || 25),
     dataDir: path.isAbsolute(dataDirRaw) ? dataDirRaw : path.join(rootDir, dataDirRaw),
     runtimeEntry: path.join(rootDir, 'tenant-runtime', 'src', 'index.js'),
+    // 分身运行时可选开关（默认宽松方便使用，站长可按需在 .env 收紧）
+    tenantMessageLog: bool(env.TENANT_MESSAGE_LOG, true),
+    tenantDisableBroadcast: bool(env.TENANT_DISABLE_BROADCAST, false),
   };
 }
 

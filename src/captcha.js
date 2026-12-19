@@ -6,9 +6,8 @@
  *  - math    算术题：四选一，答错自动换题
  *  - emoji   表情找图：从 6 个表情里点出指定的那个（视觉型）
  *
- * 不设蜜罐陷阱按钮：太明显，脚本一眼看穿，只会误伤真人。
  * 本模块只负责出题与判答（纯函数，rand 可注入）；状态存取在 db.js，
- * 答错计数/锁定/封禁的口径在 host.js + db.js。
+ * 答错计数/锁定口径在 host.js + db.js。
  */
 
 const KINDS = ['math', 'emoji'];
@@ -81,8 +80,7 @@ function emojiChallenge(rand) {
 
 /**
  * 出一道题。opts.kind 指定题型（测试用），缺省 mix 随机。
- * 返回 { kind, answer, text(HTML), keyboard(行数组) }，
- * 键盘底部带 🔄 换一题。
+ * 返回 { kind, answer, text(HTML), keyboard(行数组) }，键盘底部带 🔄 换一题。
  */
 function buildChallenge({ kind, rand = Math.random } = {}) {
   const k = KINDS.includes(kind) ? kind : KINDS[Math.floor(rand() * KINDS.length)];
@@ -94,7 +92,6 @@ function buildChallenge({ kind, rand = Math.random } = {}) {
 /**
  * 判答。challenge 为 { kind, answer }（当前题），data 为回调数据。
  * 返回 'ok' | 'wrong' | 'mismatch' | 'skip'
- * mismatch = 回调与当前题型不符（伪造回调，如 math 题发 vf:ok）。
  */
 function judgeChallenge(challenge, data) {
   if (data === 'vf:skip') return 'skip';
@@ -111,18 +108,4 @@ function judgeChallenge(challenge, data) {
   return 'mismatch';
 }
 
-/* ---- 旧接口兼容（算术题） ---- */
-function makeChallenge(rand = Math.random) {
-  const c = mathChallenge(rand);
-  const options = c.keyboard.flat().map((b) => Number(b.text));
-  const q = c.text.match(/<b>(.+ = \?)<\/b>/)?.[1] || '';
-  return { question: q, answer: Number(c.answer), options };
-}
-function checkAnswer(challenge, picked) {
-  return challenge != null && Number(picked) === challenge.answer;
-}
-
-module.exports = {
-  buildChallenge, judgeChallenge, makeChallenge, checkAnswer,
-  KINDS, EMOJI_POOL,
-};
+module.exports = { buildChallenge, judgeChallenge, KINDS, EMOJI_POOL };

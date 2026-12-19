@@ -27,6 +27,7 @@ const config = {
   RATE_LIMIT_WINDOW_SEC: Math.max(0, num(process.env.RATE_LIMIT_WINDOW_SEC, 10)),
   RATE_LIMIT_MAX: Math.max(0, num(process.env.RATE_LIMIT_MAX, 8)),
   PROBATION_COUNT: Math.max(0, num(process.env.PROBATION_COUNT, 3)),
+  DISABLE_BROADCAST: bool(process.env.DISABLE_BROADCAST, false),
 };
 
 function validate() {

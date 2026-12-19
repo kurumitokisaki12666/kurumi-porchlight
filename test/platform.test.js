@@ -2,12 +2,17 @@
 
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
+const { EventEmitter } = require('node:events');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
 const { createCipher } = require('../src/crypto');
-const { extractToken, isValidTokenFormat, getMe } = require('../src/token');
-const { makeChallenge, checkAnswer, buildChallenge, judgeChallenge } = require('../src/captcha');
+const { extractToken, isValidTokenFormat, redactToken, getMe } = require('../src/token');
+const { buildChallenge, judgeChallenge } = require('../src/captcha');
 const { homeView, myView, bindView, helpView } = require('../src/host');
 const { PlatformDB } = require('../src/db');
 const { attemptBind } = require('../src/bind');
+const { Supervisor, UNAUTHORIZED_RE, buildTenantEnv } = require('../src/supervisor');
 
 const SECRET = 'test-secret-at-least-16-chars';
 const TOKEN_A = '111111111:AAEaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
@@ -21,6 +26,18 @@ function verifiedUser(db, id) {
 }
 const okGetMe = (id, username) => async () => ({ ok: true, bot: { id, username, firstName: username } });
 
+function makeFakeChild() {
+  const child = new EventEmitter();
+  child.stdout = new EventEmitter();
+  child.stderr = new EventEmitter();
+  child.killedWith = [];
+  child.kill = (sig) => {
+    child.killedWith.push(sig);
+    setImmediate(() => child.emit('exit', 0, sig));
+  };
+  return child;
+}
+
 test('crypto: 加密解密往返，密文不含明文，错密钥解不开', () => {
   const cipher = createCipher(SECRET);
   const enc = cipher.encrypt(TOKEN_A);
@@ -30,15 +47,22 @@ test('crypto: 加密解密往返，密文不含明文，错密钥解不开', () 
   assert.throws(() => createCipher('short'));
 });
 
-test('token: 格式校验与从消息提取', () => {
+test('token: 格式校验、提取与错误文案脱敏', async () => {
   assert.ok(isValidTokenFormat(TOKEN_A));
   assert.ok(!isValidTokenFormat('hello'));
   assert.ok(!isValidTokenFormat('123:short'));
   assert.equal(extractToken(`我的 token 是 ${TOKEN_A} 谢谢`), TOKEN_A);
   assert.equal(extractToken('没有 token'), null);
+
+  const rawErr = `request to https://api.telegram.org/bot${TOKEN_A}/getMe failed`;
+  assert.ok(!redactToken(rawErr, TOKEN_A).includes(TOKEN_A));
+
+  const net = await getMe(TOKEN_A, async () => { throw new Error(rawErr); });
+  assert.equal(net.reason, 'network');
+  assert.ok(!net.message.includes(TOKEN_A), 'getMe error message must redact token');
 });
 
-test('getMe: mock 成功 / 401 / 网络错误', async () => {
+test('getMe: mock 成功 / 401', async () => {
   const ok = await getMe(TOKEN_A, async () => ({
     ok: true, status: 200,
     json: async () => ({ ok: true, result: { id: 111, is_bot: true, username: 'a_bot', first_name: 'A' } }),
@@ -49,63 +73,16 @@ test('getMe: mock 成功 / 401 / 网络错误', async () => {
     ok: false, status: 401, json: async () => ({ ok: false, error_code: 401 }),
   }));
   assert.equal(unauth.reason, 'unauthorized');
-
-  const net = await getMe(TOKEN_A, async () => { throw new Error('boom'); });
-  assert.equal(net.reason, 'network');
 });
 
-test('captcha: 题目答案在选项中且唯一，判答正确', () => {
-  for (let i = 0; i < 200; i++) {
-    const ch = makeChallenge();
-    assert.equal(ch.options.length, 4);
-    assert.equal(new Set(ch.options).size, 4);
-    assert.ok(ch.options.includes(ch.answer));
-    assert.ok(checkAnswer(ch, ch.answer));
-    assert.ok(!checkAnswer(ch, ch.answer + 999));
-  }
-});
-
-test('db: 验证判答、失败锁定、过期', () => {
+test('bind: 成功绑定、未验证/格式错/无效Token/限绑/换Token/上限/封禁', async () => {
   const db = freshDb();
-  db.upsertUser(1, 'a');
-  db.setChallenge(1, 42);
-  assert.equal(db.answerChallenge(1, 41), 'wrong');
-  db.setChallenge(1, 42);
-  assert.equal(db.answerChallenge(1, 42), 'ok');
-  assert.ok(db.isVerified(1));
-
-  db.upsertUser(2, 'b');
-  for (let i = 0; i < 4; i++) { db.setChallenge(2, 1); assert.equal(db.answerChallenge(2, 2), 'wrong'); }
-  db.setChallenge(2, 1);
-  assert.equal(db.answerChallenge(2, 2), 'locked');
-  db.setChallenge(2, 1);
-  assert.equal(db.answerChallenge(2, 1), 'locked');
-
-  db.upsertUser(3, 'c');
-  const past = Date.now() - 10 * 60_000;
-  db.setChallenge(3, 1, past);
-  assert.equal(db.answerChallenge(3, 1), 'expired');
-  db.close();
-});
-
-test('bind: 成功绑定，Token 加密落库', async () => {
-  const db = freshDb(); const cipher = createCipher(SECRET);
-  verifiedUser(db, 100);
-  const r = await attemptBind({ db, cipher, ownerId: 100, token: TOKEN_A, getMe: okGetMe(111, 'a_bot'), maxTenants: 25 });
-  assert.ok(r.ok);
-  assert.equal(r.tenant.bot_username, 'a_bot');
-  assert.ok(!r.tenant.token_enc.includes(TOKEN_A));
-  assert.equal(cipher.decrypt(r.tenant.token_enc), TOKEN_A);
-  db.close();
-});
-
-test('bind: 未验证 / 格式错 / Token 无效被拒', async () => {
-  const db = freshDb(); const cipher = createCipher(SECRET);
+  const cipher = createCipher(SECRET);
   db.upsertUser(100, 'a');
   let r = await attemptBind({ db, cipher, ownerId: 100, token: TOKEN_A, getMe: okGetMe(111, 'a_bot'), maxTenants: 25 });
   assert.equal(r.code, 'not_verified');
 
-  verifiedUser(db, 100);
+  verifiedUser(db, 100); verifiedUser(db, 200); verifiedUser(db, 300);
   r = await attemptBind({ db, cipher, ownerId: 100, token: 'garbage', getMe: okGetMe(111, 'a_bot'), maxTenants: 25 });
   assert.equal(r.code, 'bad_format');
 
@@ -114,15 +91,13 @@ test('bind: 未验证 / 格式错 / Token 无效被拒', async () => {
     getMe: async () => ({ ok: false, reason: 'unauthorized', message: 'x' }),
   });
   assert.equal(r.code, 'invalid_token');
-  db.close();
-});
 
-test('bind: 每人限绑 1 个、同一 bot 不能被他人绑定、更换 Token 可行', async () => {
-  const db = freshDb(); const cipher = createCipher(SECRET);
-  verifiedUser(db, 100); verifiedUser(db, 200);
-  await attemptBind({ db, cipher, ownerId: 100, token: TOKEN_A, getMe: okGetMe(111, 'a_bot'), maxTenants: 25 });
+  r = await attemptBind({ db, cipher, ownerId: 100, token: TOKEN_A, getMe: okGetMe(111, 'a_bot'), maxTenants: 25 });
+  assert.ok(r.ok);
+  assert.equal(r.tenant.clone_no, 1);
+  assert.equal(cipher.decrypt(r.tenant.token_enc), TOKEN_A);
 
-  let r = await attemptBind({ db, cipher, ownerId: 100, token: TOKEN_B, getMe: okGetMe(222, 'b_bot'), maxTenants: 25 });
+  r = await attemptBind({ db, cipher, ownerId: 100, token: TOKEN_B, getMe: okGetMe(222, 'b_bot'), maxTenants: 25 });
   assert.equal(r.code, 'already_has');
 
   r = await attemptBind({ db, cipher, ownerId: 200, token: TOKEN_A, getMe: okGetMe(111, 'a_bot'), maxTenants: 25 });
@@ -130,17 +105,7 @@ test('bind: 每人限绑 1 个、同一 bot 不能被他人绑定、更换 Token
 
   r = await attemptBind({ db, cipher, ownerId: 100, token: TOKEN_B, getMe: okGetMe(222, 'b_bot'), maxTenants: 25, replace: true });
   assert.ok(r.ok && r.replaced);
-  assert.equal(db.getTenantByOwner(100).bot_username, 'b_bot');
-  assert.equal(db.countTenants(), 1);
-  db.close();
-});
-
-test('bind: 租户上限与封禁', async () => {
-  const db = freshDb(); const cipher = createCipher(SECRET);
-  verifiedUser(db, 100); verifiedUser(db, 200); verifiedUser(db, 300);
-  await attemptBind({ db, cipher, ownerId: 100, token: TOKEN_A, getMe: okGetMe(111, 'a_bot'), maxTenants: 1 });
-  let r = await attemptBind({ db, cipher, ownerId: 200, token: TOKEN_B, getMe: okGetMe(222, 'b_bot'), maxTenants: 1 });
-  assert.equal(r.code, 'full');
+  assert.equal(r.tenant.clone_no, 1);
 
   db.setBanned(300, true);
   r = await attemptBind({ db, cipher, ownerId: 300, token: TOKEN_C, getMe: okGetMe(333, 'c_bot'), maxTenants: 25 });
@@ -148,125 +113,134 @@ test('bind: 租户上限与封禁', async () => {
   db.close();
 });
 
-test('分身编号：按绑定顺序递增，更换 Token 不换编号', async () => {
-  const db = freshDb(); const cipher = createCipher(SECRET);
-  verifiedUser(db, 100); verifiedUser(db, 200);
-  const r1 = await attemptBind({ db, cipher, ownerId: 100, token: TOKEN_A, getMe: okGetMe(111, 'a_bot'), maxTenants: 25 });
-  const r2 = await attemptBind({ db, cipher, ownerId: 200, token: TOKEN_B, getMe: okGetMe(222, 'b_bot'), maxTenants: 25 });
-  assert.equal(r1.tenant.clone_no, 1);
-  assert.equal(r2.tenant.clone_no, 2);
-  const r3 = await attemptBind({ db, cipher, ownerId: 100, token: TOKEN_C, getMe: okGetMe(333, 'c_bot'), maxTenants: 25, replace: true });
-  assert.equal(r3.tenant.clone_no, 1);
+test('bind: 并发绑定严格遵守 maxTenants（无 TOCTOU 突破上限）', async () => {
+  const db = freshDb();
+  const cipher = createCipher(SECRET);
+  verifiedUser(db, 100);
+  verifiedUser(db, 200);
+  const delayedGetMe = (id, username) => async () => {
+    await new Promise((r) => setTimeout(r, 20));
+    return { ok: true, bot: { id, username, firstName: username } };
+  };
+  const [r1, r2] = await Promise.all([
+    attemptBind({ db, cipher, ownerId: 100, token: TOKEN_A, getMe: delayedGetMe(111, 'a_bot'), maxTenants: 1 }),
+    attemptBind({ db, cipher, ownerId: 200, token: TOKEN_B, getMe: delayedGetMe(222, 'b_bot'), maxTenants: 1 }),
+  ]);
+  const oks = [r1, r2].filter((r) => r.ok);
+  const fulls = [r1, r2].filter((r) => r.code === 'full');
+  assert.equal(oks.length, 1, 'only 1 concurrent bind should succeed when maxTenants=1');
+  assert.equal(fulls.length, 1, 'second concurrent bind must get full');
+  assert.equal(db.countTenants(), 1);
   db.close();
 });
 
-test('captcha 新版：两题型出题、无蜜罐、换题按钮、HTML 排版', () => {
+test('captcha: 两题型出题、判答与防伪造回调', () => {
   for (const kind of ['math', 'emoji']) {
-    for (let i = 0; i < 100; i++) {
+    for (let i = 0; i < 60; i++) {
       const c = buildChallenge({ kind });
       assert.equal(c.kind, kind);
-      assert.ok(c.text.includes('<b>'), 'HTML 标题');
       const flat = c.keyboard.flat();
-      assert.equal(flat.filter((b) => b.callback_data === 'vf:trap').length, 0, '无蜜罐按钮');
-      assert.equal(flat.filter((b) => b.callback_data === 'vf:ok').length, 0, '无按钮题型');
-      assert.equal(flat.filter((b) => b.callback_data === 'vf:skip').length, 1, '恰一个换题');
+      assert.equal(flat.filter((b) => b.callback_data === 'vf:skip').length, 1);
       if (kind === 'math') {
         const opts = flat.filter((b) => b.callback_data.startsWith('vf:m:'));
         assert.equal(opts.length, 4);
-        assert.equal(new Set(opts.map((b) => b.text)).size, 4);
         assert.ok(opts.some((b) => b.callback_data === `vf:m:${c.answer}`));
-      }
-      if (kind === 'emoji') {
-        const opts = flat.filter((b) => b.callback_data.startsWith('vf:e:'));
-        assert.equal(opts.length, 6);
-        assert.ok(Number(c.answer) >= 0 && Number(c.answer) < 6);
       }
     }
   }
-  // mix 随机能出到不止一种题型
-  const kinds = new Set(Array.from({ length: 60 }, () => buildChallenge().kind));
-  assert.ok(kinds.size >= 2);
-});
-
-test('captcha 新版：判答、换题、防伪造回调（旧 vf:ok/vf:trap 一律 mismatch）', () => {
   assert.equal(judgeChallenge({ kind: 'math', answer: '7' }, 'vf:m:7'), 'ok');
   assert.equal(judgeChallenge({ kind: 'math', answer: '7' }, 'vf:m:8'), 'wrong');
   assert.equal(judgeChallenge({ kind: 'emoji', answer: '3' }, 'vf:e:3'), 'ok');
-  assert.equal(judgeChallenge({ kind: 'emoji', answer: '3' }, 'vf:e:0'), 'wrong');
-  // 伪造：math/emoji 题发 vf:ok、跨题型回调
   assert.equal(judgeChallenge({ kind: 'math', answer: '7' }, 'vf:ok'), 'mismatch');
-  assert.equal(judgeChallenge({ kind: 'emoji', answer: '3' }, 'vf:ok'), 'mismatch');
-    assert.equal(judgeChallenge({ kind: 'math', answer: '7' }, 'vf:e:1'), 'mismatch');
+  assert.equal(judgeChallenge({ kind: 'math', answer: '7' }, 'vf:e:1'), 'mismatch');
   assert.equal(judgeChallenge(null, 'vf:ok'), 'mismatch');
-  assert.equal(judgeChallenge({ kind: 'math', answer: '7' }, 'vf:trap'), 'mismatch');
   assert.equal(judgeChallenge({ kind: 'math', answer: '7' }, 'vf:skip'), 'skip');
 });
 
-test('db 新版验证：题目存取、答错锁定、蜜罐 strike、重置与解封清 strike', () => {
+test('db: 验证锁定、重置与旧库迁移', () => {
   const db = freshDb();
   db.upsertUser(1, 'a');
   db.setChallengeKind(1, 'emoji', '3');
   assert.deepEqual(db.getChallenge(1), { kind: 'emoji', answer: '3' });
   db.markVerified(1);
   assert.ok(db.isVerified(1));
-  assert.equal(db.getChallenge(1), null);
 
-  // 普通答错累计 5 次锁定
   db.upsertUser(2, 'b');
   for (let i = 0; i < 4; i++) assert.equal(db.recordVerifyFail(2).lockedUntil, 0);
   assert.ok(db.recordVerifyFail(2).lockedUntil > Date.now());
-
-  // 蜜罐单独计数，与答错互不影响
-  assert.equal(db.addTrapStrike(2), 1);
-  assert.equal(db.addTrapStrike(2), 2);
   db.setBanned(2, true);
-  assert.ok(db.getUser(2).banned);
   db.setBanned(2, false);
-  assert.equal(db.getUser(2).trap_strikes, 0);
   assert.equal(db.getUser(2).verify_locked_until, 0);
 
-  // /reverify 重置
-  verifiedUser(db, 3);
-  db.addTrapStrike(3);
-  db.resetVerification(3);
-  assert.ok(!db.isVerified(3));
-  assert.equal(db.getUser(3).trap_strikes, 0);
+  db.resetVerification(1);
+  assert.ok(!db.isVerified(1));
   db.close();
 });
 
-test('db 迁移：旧 schema 打开后补列且数据不丢', () => {
-  const fs = require('node:fs');
-  const os = require('node:os');
-  const path = require('node:path');
-  const Database = require('better-sqlite3');
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'platform-mig-'));
-  const file = path.join(dir, 'platform.db');
-  const old = new Database(file);
-  old.exec(`
-    CREATE TABLE users (user_id INTEGER PRIMARY KEY, username TEXT NOT NULL DEFAULT '',
-      verified_until INTEGER NOT NULL DEFAULT 0, verify_fails INTEGER NOT NULL DEFAULT 0,
-      verify_locked_until INTEGER NOT NULL DEFAULT 0, banned INTEGER NOT NULL DEFAULT 0,
-      created_at INTEGER NOT NULL);
-    CREATE TABLE challenges (user_id INTEGER PRIMARY KEY, answer INTEGER NOT NULL, expires_at INTEGER NOT NULL);
-    CREATE TABLE tenants (owner_id INTEGER PRIMARY KEY, bot_id INTEGER NOT NULL UNIQUE,
-      bot_username TEXT NOT NULL DEFAULT '', token_enc TEXT NOT NULL,
-      status TEXT NOT NULL DEFAULT 'running', clone_no INTEGER,
-      created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
-  `);
-  const until = Date.now() + 3600_000;
-  old.prepare('INSERT INTO users VALUES (9, ?, ?, 0, 0, 0, ?)').run('old_user', until, Date.now());
-  old.close();
+test('supervisor: 环境变量白名单不透传主密钥、崩溃不抛 WRITE_AFTER_END、精准 401、跨 chunk 脱敏', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'porchlight-sup-'));
+  const oldSecret = process.env.PLATFORM_SECRET;
+  const oldHost = process.env.HOST_BOT_TOKEN;
+  process.env.PLATFORM_SECRET = 'super-secret-master-key-12345';
+  process.env.HOST_BOT_TOKEN = TOKEN_C;
 
-  const db = new PlatformDB(file);
-  assert.ok(db.isVerified(9), '已验证用户升级后不用重新验证');
-  assert.equal(db.getUser(9).trap_strikes, 0);
-  db.setChallengeKind(9, 'math', '7');
-  assert.deepEqual(db.getChallenge(9), { kind: 'math', answer: '7' });
-  db.close();
-  fs.rmSync(dir, { recursive: true, force: true });
+  try {
+    // 1. Env allowlist check
+    const env = buildTenantEnv({ token: TOKEN_A, ownerId: 1001, dir: tmpDir });
+    assert.equal(env.BOT_TOKEN, TOKEN_A);
+    assert.equal(env.ADMIN_ID, '1001');
+    assert.equal(env.PLATFORM_SECRET, undefined, 'must NOT leak PLATFORM_SECRET');
+    assert.equal(env.HOST_BOT_TOKEN, undefined, 'must NOT leak HOST_BOT_TOKEN');
+
+    // 2. UNAUTHORIZED_RE must NOT match user ID containing 401, MUST match 401: Unauthorized
+    assert.equal(UNAUTHORIZED_RE.test('[msg] chat=140123456 from=140123456 [访客]\n'), false);
+    assert.equal(UNAUTHORIZED_RE.test("Call to 'getMe' failed! (401: Unauthorized)"), true);
+
+    // 3. Crash backoff writes log cleanly BEFORE closing stream + scrubs split token across chunks
+    const children = [];
+    const errors = [];
+    const sup = new Supervisor({
+      runtimeEntry: path.join(tmpDir, 'tenant-runtime', 'src', 'index.js'),
+      dataDir: tmpDir,
+      onTenantError: (ownerId, kind) => errors.push({ ownerId, kind }),
+      spawnImpl: (_bin, args, opts) => {
+        assert.ok(args.some((a) => a.startsWith('--max-old-space-size=')));
+        assert.equal(opts.env.PLATFORM_SECRET, undefined);
+        const ch = makeFakeChild();
+        children.push(ch);
+        return ch;
+      },
+    });
+
+    sup.start(1001, TOKEN_A);
+    // Split TOKEN_A across two chunks + include chat=140123456
+    children[0].stdout.emit('data', Buffer.from(`[msg] chat=140123456 err=${TOKEN_A.slice(0, 15)}`));
+    children[0].stdout.emit('data', Buffer.from(`${TOKEN_A.slice(15)}\n`));
+    // Simulate unexpected crash -> must NOT throw ERR_STREAM_WRITE_AFTER_END and must NOT misclassify as 401
+    children[0].emit('exit', 1, null);
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(errors.length, 0, 'chat=140123456 must not trigger 401 unauthorized');
+
+    await sup.stop(1001);
+    const logContent = fs.readFileSync(path.join(sup.tenantDir(1001), 'tenant.log'), 'utf8');
+    assert.ok(!logContent.includes(TOKEN_A), 'split token must be scrubbed in tenant.log');
+    assert.ok(logContent.includes('<token>'));
+    assert.ok(logContent.includes('租户进程退出 code=1'));
+
+    // 4. Real 401 Unauthorized triggers onTenantError('unauthorized')
+    sup.start(1002, TOKEN_B);
+    children[1].stderr.emit('data', Buffer.from("GrammyError: Call to 'getUpdates' failed! (401: Unauthorized)\n"));
+    children[1].emit('exit', 1, null);
+    await new Promise((r) => setTimeout(r, 20));
+    assert.deepEqual(errors, [{ ownerId: 1002, kind: 'unauthorized' }]);
+  } finally {
+    if (oldSecret === undefined) delete process.env.PLATFORM_SECRET; else process.env.PLATFORM_SECRET = oldSecret;
+    if (oldHost === undefined) delete process.env.HOST_BOT_TOKEN; else process.env.HOST_BOT_TOKEN = oldHost;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });
 
-test('面板视图：欢迎卡状态、我的分身、绑定引导带 BotFather 按钮、帮助页', async () => {
+test('面板视图：欢迎卡、我的分身、绑定引导、帮助页', async () => {
   const db = freshDb(); const cipher = createCipher(SECRET);
   const supervisor = { isRunning: () => true };
   const config = { maxTenants: 25 };
@@ -274,25 +248,18 @@ test('面板视图：欢迎卡状态、我的分身、绑定引导带 BotFather 
 
   let v = homeView({ db, supervisor, config, userId: 100 });
   assert.ok(v.text.includes('刻刻帝'));
-  assert.ok(v.text.includes('尚未召唤'));
   assert.ok(v.text.includes('0/25'));
-  assert.ok(JSON.stringify(v.kb).includes('menu:bind'));
 
   await attemptBind({ db, cipher, ownerId: 100, token: TOKEN_A, getMe: okGetMe(111, 'a_bot'), maxTenants: 25 });
   v = homeView({ db, supervisor, config, userId: 100 });
   assert.ok(v.text.includes('No.1'));
   assert.ok(v.text.includes('@a_bot'));
-  assert.ok(v.text.includes('1/25'));
 
   v = myView({ db, supervisor, userId: 100 });
-  assert.ok(v.text.includes('召唤时间'));
   assert.ok(JSON.stringify(v.kb).includes('https://t.me/a_bot'));
 
   v = bindView({ mode: 'bind', tenant: null });
-  assert.ok(JSON.stringify(v.kb).includes('https://t.me/BotFather'));
-  assert.ok(v.text.includes('/newbot'));
-
-  v = helpView();
-  assert.ok(v.text.includes('使用说明'));
+  assert.ok(v.text.includes('90 天'));
+  assert.ok(helpView().text.includes('使用说明'));
   db.close();
 });

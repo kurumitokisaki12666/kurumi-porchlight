@@ -13,7 +13,7 @@ const VERIFY_LOCK_MS = 10 * 60_000;
 
 class PlatformDB {
   constructor(dbPath) {
-    if (dbPath !== ':memory:') fs.mkdirSync(path.dirname(dbPath), { recursive: true });
+    if (dbPath !== ':memory:') fs.mkdirSync(path.dirname(dbPath), { recursive: true, mode: 0o700 });
     this.db = new Database(dbPath);
     this.db.pragma('journal_mode = WAL');
     this.db.exec(`
@@ -28,7 +28,8 @@ class PlatformDB {
       );
       CREATE TABLE IF NOT EXISTS challenges (
         user_id INTEGER PRIMARY KEY,
-        answer INTEGER NOT NULL,
+        answer TEXT NOT NULL,
+        kind TEXT NOT NULL DEFAULT 'math',
         expires_at INTEGER NOT NULL
       );
       CREATE TABLE IF NOT EXISTS tenants (
@@ -37,31 +38,29 @@ class PlatformDB {
         bot_username TEXT NOT NULL DEFAULT '',
         token_enc TEXT NOT NULL,
         status TEXT NOT NULL DEFAULT 'running',
-        clone_no INTEGER,
+        clone_no INTEGER UNIQUE,
         created_at INTEGER NOT NULL,
         updated_at INTEGER NOT NULL
       );
     `);
-    // 旧库迁移：users 补蜜罐 strike 列，challenges 补题型列（已有数据保留）
-    const userCols = this.db.prepare('PRAGMA table_info(users)').all().map((c) => c.name);
-    if (!userCols.includes('trap_strikes')) {
-      this.db.exec('ALTER TABLE users ADD COLUMN trap_strikes INTEGER NOT NULL DEFAULT 0');
-    }
+
+    // 兼容旧库迁移
     const chCols = this.db.prepare('PRAGMA table_info(challenges)').all().map((c) => c.name);
     if (!chCols.includes('kind')) {
       this.db.exec("ALTER TABLE challenges ADD COLUMN kind TEXT NOT NULL DEFAULT 'math'");
     }
-    // 旧库迁移：补分身编号列并按绑定顺序回填
     const cols = this.db.prepare('PRAGMA table_info(tenants)').all().map((c) => c.name);
     if (!cols.includes('clone_no')) {
       this.db.exec('ALTER TABLE tenants ADD COLUMN clone_no INTEGER');
     }
     const unnumbered = this.db.prepare(
-      'SELECT owner_id FROM tenants WHERE clone_no IS NULL ORDER BY created_at, owner_id').all();
+      'SELECT owner_id FROM tenants WHERE clone_no IS NULL ORDER BY created_at, owner_id'
+    ).all();
     let next = (this.db.prepare('SELECT COALESCE(MAX(clone_no), 0) AS n FROM tenants').get().n) + 1;
     for (const row of unnumbered) {
       this.db.prepare('UPDATE tenants SET clone_no = ? WHERE owner_id = ?').run(next++, row.owner_id);
     }
+    this.db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_tenants_clone_no ON tenants(clone_no)');
   }
 
   close() { this.db.close(); }
@@ -82,36 +81,6 @@ class PlatformDB {
     const u = this.getUser(userId);
     return !!u && !u.banned && u.verified_until > now;
   }
-
-  setChallenge(userId, answer, now = Date.now()) {
-    this.db.prepare(`
-      INSERT INTO challenges (user_id, answer, kind, expires_at) VALUES (?, ?, 'math', ?)
-      ON CONFLICT(user_id) DO UPDATE SET answer = excluded.answer, kind = 'math', expires_at = excluded.expires_at
-    `).run(userId, answer, now + CHALLENGE_TTL_MS);
-  }
-
-  /** 判答。返回 'ok' | 'wrong' | 'expired' | 'locked' */
-  answerChallenge(userId, picked, now = Date.now()) {
-    const u = this.getUser(userId);
-    if (!u) return 'expired';
-    if (u.verify_locked_until > now) return 'locked';
-    const ch = this.db.prepare('SELECT * FROM challenges WHERE user_id = ?').get(userId);
-    if (!ch || ch.expires_at <= now) return 'expired';
-    if (Number(picked) !== ch.answer) {
-      const fails = u.verify_fails + 1;
-      const lock = fails >= MAX_VERIFY_FAILS ? now + VERIFY_LOCK_MS : 0;
-      this.db.prepare('UPDATE users SET verify_fails = ?, verify_locked_until = ? WHERE user_id = ?')
-        .run(lock ? 0 : fails, lock, userId);
-      this.db.prepare('DELETE FROM challenges WHERE user_id = ?').run(userId);
-      return lock ? 'locked' : 'wrong';
-    }
-    this.db.prepare('DELETE FROM challenges WHERE user_id = ?').run(userId);
-    this.db.prepare('UPDATE users SET verified_until = ?, verify_fails = 0, verify_locked_until = 0 WHERE user_id = ?')
-      .run(now + VERIFY_VALID_MS, userId);
-    return 'ok';
-  }
-
-  /* ---- 新版验证（三题型 + 蜜罐） ---- */
 
   setChallengeKind(userId, kind, answer, now = Date.now()) {
     this.db.prepare(`
@@ -138,8 +107,8 @@ class PlatformDB {
   }
 
   /**
-   * 普通答错（含伪造回调 mismatch）计数：累计满 MAX_VERIFY_FAILS 次锁
-   * VERIFY_LOCK_MS。返回 { fails, lockedUntil }，lockedUntil>now 表示已锁。
+   * 答错（含伪造回调 mismatch）计数：累计满 MAX_VERIFY_FAILS 次锁 VERIFY_LOCK_MS。
+   * 返回 { fails, lockedUntil }，lockedUntil > now 表示已锁。
    */
   recordVerifyFail(userId, now = Date.now()) {
     const u = this.getUser(userId);
@@ -151,19 +120,12 @@ class PlatformDB {
     return { fails: lock ? MAX_VERIFY_FAILS : fails, lockedUntil: lock };
   }
 
-  /** 蜜罐 strike 单独计数（与普通答错互不影响），返回累计次数 */
-  addTrapStrike(userId) {
-    this.upsertUser(userId);
-    this.db.prepare('UPDATE users SET trap_strikes = trap_strikes + 1 WHERE user_id = ?').run(userId);
-    return this.getUser(userId).trap_strikes;
-  }
-
-  /** 重置验证状态（站长 /reverify 实测用）：清验证/失败/锁定/strike/题目 */
+  /** 重置验证状态（站长 /reverify 实测用） */
   resetVerification(userId) {
     this.upsertUser(userId);
     this.clearChallenge(userId);
     this.db.prepare(
-      'UPDATE users SET verified_until = 0, verify_fails = 0, verify_locked_until = 0, trap_strikes = 0 WHERE user_id = ?'
+      'UPDATE users SET verified_until = 0, verify_fails = 0, verify_locked_until = 0 WHERE user_id = ?'
     ).run(userId);
   }
 
@@ -172,9 +134,8 @@ class PlatformDB {
     if (banned) {
       this.db.prepare('UPDATE users SET banned = 1 WHERE user_id = ?').run(userId);
     } else {
-      // 解封同时清 strike/失败/锁定，给一次干净的重新验证机会
       this.db.prepare(
-        'UPDATE users SET banned = 0, trap_strikes = 0, verify_fails = 0, verify_locked_until = 0 WHERE user_id = ?'
+        'UPDATE users SET banned = 0, verify_fails = 0, verify_locked_until = 0 WHERE user_id = ?'
       ).run(userId);
     }
   }
@@ -199,22 +160,45 @@ class PlatformDB {
     return this.db.prepare('SELECT * FROM users ORDER BY created_at').all();
   }
 
-  createTenant({ ownerId, botId, botUsername, tokenEnc }) {
-    const now = Date.now();
-    const cloneNo = this.db.prepare('SELECT COALESCE(MAX(clone_no), 0) + 1 AS n FROM tenants').get().n;
-    this.db.prepare(`
-      INSERT INTO tenants (owner_id, bot_id, bot_username, token_enc, status, clone_no, created_at, updated_at)
-      VALUES (?, ?, ?, ?, 'running', ?, ?, ?)
-    `).run(ownerId, botId, botUsername, tokenEnc, cloneNo, now, now);
-    return this.getTenantByOwner(ownerId);
-  }
+  /**
+   * 原子写入/更新租户：在 SQLite 事务内复核封禁、配额上限、重复绑定与 bot 占用，
+   * 彻底消除并发绑定 TOCTOU 竞态与 clone_no 冲突。
+   */
+  bindTenantAtomic({ ownerId, botId, botUsername, tokenEnc, maxTenants, replace = false }) {
+    const tx = this.db.transaction(() => {
+      const user = this.getUser(ownerId);
+      if (user?.banned) return { ok: false, code: 'banned' };
 
-  updateTenantBot(ownerId, { botId, botUsername, tokenEnc }) {
-    this.db.prepare(`
-      UPDATE tenants SET bot_id = ?, bot_username = ?, token_enc = ?, status = 'running', updated_at = ?
-      WHERE owner_id = ?
-    `).run(botId, botUsername, tokenEnc, Date.now(), ownerId);
-    return this.getTenantByOwner(ownerId);
+      const existing = this.getTenantByOwner(ownerId);
+      if (existing && !replace) {
+        return { ok: false, code: 'already_has', existing };
+      }
+      if (!existing && this.countTenants() >= maxTenants) {
+        return { ok: false, code: 'full' };
+      }
+
+      const taken = this.getTenantByBot(botId);
+      if (taken && taken.owner_id !== ownerId) {
+        return { ok: false, code: 'bot_taken' };
+      }
+
+      const now = Date.now();
+      if (existing) {
+        this.db.prepare(`
+          UPDATE tenants SET bot_id = ?, bot_username = ?, token_enc = ?, status = 'running', updated_at = ?
+          WHERE owner_id = ?
+        `).run(botId, botUsername, tokenEnc, now, ownerId);
+        return { ok: true, tenant: this.getTenantByOwner(ownerId), replaced: true };
+      }
+
+      const cloneNo = this.db.prepare('SELECT COALESCE(MAX(clone_no), 0) + 1 AS n FROM tenants').get().n;
+      this.db.prepare(`
+        INSERT INTO tenants (owner_id, bot_id, bot_username, token_enc, status, clone_no, created_at, updated_at)
+        VALUES (?, ?, ?, ?, 'running', ?, ?, ?)
+      `).run(ownerId, botId, botUsername, tokenEnc, cloneNo, now, now);
+      return { ok: true, tenant: this.getTenantByOwner(ownerId), replaced: false };
+    });
+    return tx();
   }
 
   setTenantStatus(ownerId, status) {

@@ -40,7 +40,7 @@ v1.5.1 原代码（`tenant-runtime/`，逻辑未改）：访客验证、封禁�
 
 ```
 本体机器人 (src/host.js, grammy 长轮询)
-  ├─ 人机验证 / 绑定 / 单消息面板菜单 / 站长管理 (/admin, /ban, /unban, /reverify 重置自己验证)
+  ├─ 人机验证 / 绑定 / 单消息面板菜单 / 站长管理 (/admin, /ban, /unban, /deltenant, /reverify)
   ├─ 平台库 data/platform.db (SQLite: 用户/验证/租户, Token 只存密文)
   └─ 监督进程 (src/supervisor.js)
        ├─ 分身 No.1 子进程 tenant-runtime/src/index.js
@@ -88,12 +88,10 @@ journalctl -u porchlight-platform -f
 ## 安全与信任说明
 
 - **Token 托管是信任关系**：分身 Token 以 AES-256-GCM 加密存放在站长服务器，
-  密钥只在服务器 `.env`；但站长在技术上仍可控制分身（发消息、看访客记录）。
-  绑定前本体已向用户明示，不同意请勿绑定。
+  密钥只在服务器 `.env`（且子进程采用最小环境变量白名单，不透传 `PLATFORM_SECRET` 与 `HOST_BOT_TOKEN`）；但站长在技术上仍可控制分身（发消息、看访客记录）。访客聊天记录默认留存 90 天（可通过 `TENANT_MESSAGE_LOG=false` 关闭），绑定前本体已向用户明示，不同意请勿绑定。
 - 用户随时可在 @BotFather 吊销 Token，吊销后托管立即失效，平台会停下该分身并通知主人。
-- 收到 Token 的消息会被本体尝试删除；Token 不写日志（分身输出落盘前会抹掉 Token）。
-- 防刷：两题型人机验证 + 失败锁定、绑定尝试限流（10 分钟 5 次）、每人限 1 个分身、
-  站长可 `/ban` 封禁用户并强制其分身休息。
+- 收到 Token 的消息（含编辑消息）会被本体尝试删除；主进程错误与分身按行日志均会对 Token 正则脱敏，分身日志达 5 MB 自动轮转，单分身限制堆内存上限（160 MB）。
+- 防刷：两题型人机验证 + 失败锁定 + 换题限频（60 秒 15 次）、绑定尝试限流（10 分钟 10 次）、SQLite 事务原子配额上限、每人限 1 个分身、站长可 `/ban` 封禁或 `/deltenant` 强制清除数据并释放名额（可选 `TENANT_DISABLE_BROADCAST=true` 关闭分身群发）。
 - 有人拿分身干坏事时封的是他的机器人，但服务器 IP 是站长的，请善用封禁开关。
 
 ## 扩容说明

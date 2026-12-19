@@ -11,6 +11,7 @@ const { createCipher } = require('./crypto');
 const { PlatformDB } = require('./db');
 const { Supervisor } = require('./supervisor');
 const { createHostBot, setupCommandMenus } = require('./host');
+const { redactToken } = require('./token');
 
 async function main() {
   const config = loadConfig();
@@ -29,6 +30,10 @@ async function main() {
   const supervisor = new Supervisor({
     runtimeEntry: config.runtimeEntry,
     dataDir: config.dataDir,
+    extraEnv: {
+      MESSAGE_LOG: config.tenantMessageLog ? 'true' : 'false',
+      DISABLE_BROADCAST: config.tenantDisableBroadcast ? 'true' : 'false',
+    },
     onTenantError: (ownerId, kind, message) => {
       db.setTenantStatus(ownerId, 'error');
       console.error(`[supervisor] 租户 ${ownerId} 出错(${kind})，已停下并通知主人`);
@@ -38,16 +43,14 @@ async function main() {
 
   hostBot = createHostBot({ config, db, cipher, supervisor });
 
-  // 先验证平台 Token 有效，再恢复租户，避免假 Token 时白拉起一堆子进程
   let me;
   try {
     me = await hostBot.api.getMe();
   } catch (e) {
-    console.error(`[启动失败] 平台机器人 Token 无效或无法连接 Telegram：${e.description || e.message}`);
+    console.error(`[启动失败] 平台机器人 Token 无效或无法连接 Telegram：${redactToken(e.description || e.message, config.hostBotToken)}`);
     process.exit(1);
   }
 
-  // 恢复所有启用中的租户
   let recovered = 0;
   for (const tenant of db.listTenants()) {
     if (tenant.status !== 'running') continue;
@@ -83,6 +86,6 @@ async function main() {
 }
 
 main().catch((e) => {
-  console.error('[启动失败]', e.message);
+  console.error('[启动失败]', redactToken(e.message));
   process.exit(1);
 });

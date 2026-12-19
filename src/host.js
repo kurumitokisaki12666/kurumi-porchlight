@@ -2,34 +2,33 @@
 
 /**
  * 平台本体机器人「狂三的刻刻帝 · 分身托管」：
- * /start → 人机验证（算术/表情找图两题型 mix，无蜜罐陷阱）→ 绑定自己的
+ * /start → 人机验证（算术/表情找图两题型 mix）→ 绑定自己的
  * BotFather Token → 平台拉起专属私聊分身。
  *
  * 界面为单消息面板：欢迎卡/菜单/绑定引导/分身详情/删除确认都在
  * 同一条消息上原地编辑切换，不刷屏。站长 /admin 管理平台，
- * /reverify 重置自己的验证状态以便实测。
- *
- * 验证口径：
- *  - 普通答错/伪造回调累计 5 次锁 10 分钟；换一题不计数
- *  - 通过后 30 天有效
+ * /ban、/unban、/deltenant、/reverify 均限私聊可用。
  */
 
 const fs = require('node:fs');
 const { Bot, InlineKeyboard } = require('grammy');
 const { buildChallenge, judgeChallenge } = require('./captcha');
-const { extractToken, getMe: defaultGetMe } = require('./token');
+const { extractToken, redactToken, getMe: defaultGetMe } = require('./token');
 const { attemptBind } = require('./bind');
 const { MAX_VERIFY_FAILS } = require('./db');
 
 const AWAITING_TTL_MS = 10 * 60_000;
-const BIND_RATE_MAX = 5; // 10 分钟内最多 5 次绑定尝试
+const BIND_RATE_MAX = 10; // 宽松限流：10 分钟内最多 10 次绑定尝试
 const BIND_RATE_WINDOW_MS = 10 * 60_000;
+const SKIP_RATE_MAX = 15; // 宽松限流：60 秒内最多换题 15 次（真人无感，防脚本刷 429）
+const SKIP_RATE_WINDOW_MS = 60_000;
+const MAP_SWEEP_MS = 15 * 60_000;
 const NO_PREVIEW = { link_preview_options: { is_disabled: true } };
 const SEP = '━━━━━━━━━━━━━━';
 
 const TRUST_NOTICE = [
   '⚠️ <b>在把分身交给我之前，请先看清</b>',
-  '你的机器人 Token 会加密保存在本体（站长）的服务器上，由服务器代为运行。',
+  '你的机器人 Token 会以 AES-256-GCM 加密保存在站长服务器上，由服务器代为运行；访客聊天记录默认按分身设置留存 90 天（可随时「消散分身」清除分身目录与数据库）。',
   '这意味着站长在技术上可以控制这个分身（发消息、看访客记录）。',
   '不同意就不要绑定；绑定后随时可在 @BotFather 吊销 Token，吊销后托管立即失效，分身便会消散。',
 ].join('\n');
@@ -151,7 +150,7 @@ function helpView() {
     '· 每人限召唤 1 个分身',
     '· 访客要先过分身里的人机验证（按钮/算术/表情三题型）',
     '· 封禁、屏蔽词、管理面板都在你的分身里操作',
-    '· 让分身休息（停用）后它下线但数据保留；消散（删除）清掉全部数据，不可恢复',
+    '· 让分身休息（停用）后它下线但数据保留；消散（删除）清掉分身目录与数据库，不可恢复',
     '· Token 被吊销后分身会消散待修复，用「更换 Token」重新召唤',
     '',
     TRUST_NOTICE,
@@ -191,9 +190,31 @@ function createHostBot({ config, db, cipher, supervisor, getMe = defaultGetMe })
   const bot = new Bot(config.hostBotToken);
   const awaiting = new Map(); // userId -> { mode: 'bind'|'replace', until }
   const bindAttempts = new Map(); // userId -> number[] timestamps
-  const panelMsgIds = new Map(); // userId -> 当前面板消息 id
+  const skipBuckets = new Map(); // userId -> number[] timestamps
+  const panelMsgIds = new Map(); // userId -> { mid, ts }
 
-  const isPlatformAdmin = (ctx) => ctx.from?.id === config.adminId;
+  // 定期清理过期内存态，防止长时间运行缓增
+  const sweepTimer = setInterval(() => {
+    const now = Date.now();
+    for (const [uid, w] of awaiting.entries()) {
+      if (w.until <= now) awaiting.delete(uid);
+    }
+    for (const [uid, arr] of bindAttempts.entries()) {
+      const fresh = arr.filter((t) => now - t < BIND_RATE_WINDOW_MS);
+      if (fresh.length) bindAttempts.set(uid, fresh); else bindAttempts.delete(uid);
+    }
+    for (const [uid, arr] of skipBuckets.entries()) {
+      const fresh = arr.filter((t) => now - t < SKIP_RATE_WINDOW_MS);
+      if (fresh.length) skipBuckets.set(uid, fresh); else skipBuckets.delete(uid);
+    }
+    for (const [uid, p] of panelMsgIds.entries()) {
+      if (now - p.ts > 48 * 3600_000) panelMsgIds.delete(uid);
+    }
+  }, MAP_SWEEP_MS);
+  sweepTimer.unref?.();
+
+  // 站长命令仅限私聊，防止误拉进群时泄露租户列表
+  const isPlatformAdmin = (ctx) => ctx.chat?.type === 'private' && ctx.from?.id === config.adminId;
   const views = { db, supervisor, config };
 
   /** 面板呈现：回调时原地编辑；命令/文本时删旧面板、在底部发新面板 */
@@ -203,23 +224,30 @@ function createHostBot({ config, db, cipher, supervisor, getMe = defaultGetMe })
       try {
         await ctx.editMessageText(view.text, opts);
         const mid = ctx.callbackQuery.message?.message_id;
-        if (mid) panelMsgIds.set(ctx.from.id, mid);
+        if (mid) panelMsgIds.set(ctx.from.id, { mid, ts: Date.now() });
         return;
       } catch (e) {
         if (String(e.message).includes('message is not modified')) return;
-        // 编辑失败（消息太旧等）落到新发
       }
     }
     const old = panelMsgIds.get(ctx.from.id);
     if (old) {
       panelMsgIds.delete(ctx.from.id);
-      await ctx.api.deleteMessage(ctx.chat.id, old).catch(() => {});
+      await ctx.api.deleteMessage(ctx.chat.id, old.mid).catch(() => {});
     }
     const sent = await ctx.reply(view.text, opts);
-    panelMsgIds.set(ctx.from.id, sent.message_id);
+    panelMsgIds.set(ctx.from.id, { mid: sent.message_id, ts: Date.now() });
   }
 
   const showHome = (ctx, banner) => showPanel(ctx, homeView({ ...views, userId: ctx.from.id, banner }));
+
+  function isSkipRateLimited(userId) {
+    const now = Date.now();
+    const arr = (skipBuckets.get(userId) || []).filter((t) => now - t < SKIP_RATE_WINDOW_MS);
+    arr.push(now);
+    skipBuckets.set(userId, arr);
+    return arr.length > SKIP_RATE_MAX;
+  }
 
   /* ---- 验证 ---- */
 
@@ -284,6 +312,10 @@ function createHostBot({ config, db, cipher, supervisor, getMe = defaultGetMe })
     const verdict = judgeChallenge(challenge, data);
 
     if (verdict === 'skip') {
+      if (isSkipRateLimited(userId)) {
+        await answer('换题太快啦，请稍等几秒再试');
+        return;
+      }
       await answer('已换一题 🔄');
       await sendChallenge(ctx);
       return;
@@ -302,7 +334,6 @@ function createHostBot({ config, db, cipher, supervisor, getMe = defaultGetMe })
       return;
     }
 
-    // wrong / mismatch：累计失败，满 5 次锁 10 分钟；否则原地换题
     const { fails, lockedUntil } = db.recordVerifyFail(userId);
     if (lockedUntil > Date.now()) {
       db.clearChallenge(userId);
@@ -350,7 +381,7 @@ function createHostBot({ config, db, cipher, supervisor, getMe = defaultGetMe })
     if (!(await ensureVerified(ctx))) return;
     const tenant = db.getTenantByOwner(userId);
 
-    if (action === 'home') { await showHome(ctx); return; }
+    if (action === 'home') { awaiting.delete(userId); await showHome(ctx); return; }
     if (action === 'bind' || action === 'replace') {
       if (action === 'bind' && tenant) {
         await showPanel(ctx, myView({ ...views, userId, banner: `你已经有分身 No.${tenant.clone_no} 了，每人只能召唤一个哦。` }));
@@ -373,8 +404,16 @@ function createHostBot({ config, db, cipher, supervisor, getMe = defaultGetMe })
       return;
     }
     if (action === 'start' && tenant) {
+      let plainToken;
+      try {
+        plainToken = cipher.decrypt(tenant.token_enc);
+      } catch {
+        db.setTenantStatus(userId, 'error');
+        await showPanel(ctx, myView({ ...views, userId, banner: '⚠️ 分身 Token 无法解密，请点击「🔑 更换 Token」重新绑定。' }));
+        return;
+      }
       db.setTenantStatus(userId, 'running');
-      supervisor.start(userId, cipher.decrypt(tenant.token_enc));
+      await supervisor.restart(userId, plainToken);
       await showPanel(ctx, myView({ ...views, userId, banner: '▶️ 分身正在苏醒，稍等几秒即可使用。' }));
       return;
     }
@@ -412,9 +451,17 @@ function createHostBot({ config, db, cipher, supervisor, getMe = defaultGetMe })
     return arr.length > BIND_RATE_MAX;
   }
 
+  // 防误通过编辑消息留下明文 Token
+  bot.on('edited_message:text', async (ctx) => {
+    if (ctx.chat.type !== 'private') return;
+    if (extractToken(ctx.editedMessage?.text)) {
+      await ctx.deleteMessage().catch(() => {});
+    }
+  });
+
   bot.on('message:text', async (ctx) => {
     if (ctx.chat.type !== 'private') return;
-    if (ctx.message.text.startsWith('/')) return; // 未知命令不触发面板刷屏
+    if (ctx.message.text.startsWith('/')) return;
     const userId = ctx.from.id;
     const token = extractToken(ctx.message.text);
     const wait = awaiting.get(userId);
@@ -439,12 +486,24 @@ function createHostBot({ config, db, cipher, supervisor, getMe = defaultGetMe })
     await ctx.deleteMessage().catch(() => {});
     awaiting.delete(userId);
     if (!(await ensureVerified(ctx))) return;
+
+    // 已有分身且未主动进入「更换 Token」流程时，不静默覆盖原分身，避免误操作
+    const existing = db.getTenantByOwner(userId);
+    if (existing && (!waiting || wait.mode !== 'replace')) {
+      await showPanel(ctx, myView({
+        ...views,
+        userId,
+        banner: 'ℹ️ 检测到你发来了 Token（原消息已删）。为防误覆盖现有分身，如需更换请先点下方「🔑 更换 Token」再发。',
+      }));
+      return;
+    }
+
     if (bindRateLimited(userId)) {
       await showPanel(ctx, noticeView('⏳ <b>太频繁了</b>', '绑定尝试太频繁，请 10 分钟后再试。'));
       return;
     }
 
-    const mode = waiting ? wait.mode : (db.getTenantByOwner(userId) ? 'replace' : 'bind');
+    const mode = existing ? 'replace' : 'bind';
     const result = await attemptBind({
       db, cipher, ownerId: userId, token, getMe,
       maxTenants: config.maxTenants, replace: mode === 'replace',
@@ -467,7 +526,7 @@ function createHostBot({ config, db, cipher, supervisor, getMe = defaultGetMe })
     }));
   });
 
-  /* ---------------- 平台站长 ---------------- */
+  /* ---------------- 平台站长（均限私聊） ---------------- */
 
   bot.command('admin', async (ctx) => {
     if (!isPlatformAdmin(ctx)) return;
@@ -483,6 +542,7 @@ function createHostBot({ config, db, cipher, supervisor, getMe = defaultGetMe })
         : ['<i>影子之中暂无分身。</i>']),
       '',
       '封禁：/ban &lt;用户ID&gt;　解封：/unban &lt;用户ID&gt;',
+      '强制清除并释放名额：/deltenant &lt;用户ID&gt;',
       '重置自己的验证：/reverify',
     ];
     await ctx.reply(lines.join('\n'), { parse_mode: 'HTML', ...NO_PREVIEW });
@@ -492,10 +552,11 @@ function createHostBot({ config, db, cipher, supervisor, getMe = defaultGetMe })
     if (!isPlatformAdmin(ctx)) return;
     const target = Number(ctx.match?.trim());
     if (!target) { await ctx.reply('用法：/ban <用户ID>'); return; }
+    if (target === config.adminId) { await ctx.reply('不能封禁站长本人。'); return; }
     db.setBanned(target, true);
     await supervisor.stop(target);
     if (db.getTenantByOwner(target)) db.setTenantStatus(target, 'stopped');
-    await ctx.reply(`已封禁用户 ${target}，其分身已强制休息。`);
+    await ctx.reply(`已封禁用户 ${target}，其分身已强制休息（如需彻底清数据并释放名额请发 /deltenant ${target}）。`);
   });
 
   bot.command('unban', async (ctx) => {
@@ -503,11 +564,24 @@ function createHostBot({ config, db, cipher, supervisor, getMe = defaultGetMe })
     const target = Number(ctx.match?.trim());
     if (!target) { await ctx.reply('用法：/unban <用户ID>'); return; }
     db.setBanned(target, false);
-    await ctx.reply(`已解封用户 ${target}（strike 已清，分身需其自行唤醒）。`);
+    await ctx.reply(`已解封用户 ${target}（失败锁定已清，分身需其自行唤醒）。`);
+  });
+
+  bot.command('deltenant', async (ctx) => {
+    if (!isPlatformAdmin(ctx)) return;
+    const target = Number(ctx.match?.trim());
+    if (!target) { await ctx.reply('用法：/deltenant <用户ID>'); return; }
+    const tenant = db.getTenantByOwner(target);
+    if (!tenant) { await ctx.reply(`用户 ${target} 当前没有分身记录。`); return; }
+    await supervisor.stop(target);
+    db.deleteTenant(target);
+    fs.rmSync(supervisor.tenantDir(target), { recursive: true, force: true });
+    await ctx.reply(`🗑 已强制清除用户 ${target} 的分身 No.${tenant.clone_no}（@${tenant.bot_username}）及全部数据，名额已释放。`);
   });
 
   bot.catch((err) => {
-    console.error('[host] 处理更新时出错:', err.error?.message || err.message || err);
+    const raw = err.error?.message || err.message || String(err);
+    console.error('[host] 处理更新时出错:', redactToken(raw, config.hostBotToken));
   });
 
   return bot;
@@ -534,17 +608,18 @@ async function setupCommandMenus(bot, adminId) {
           { command: 'reverify', description: '重置我的验证状态（站长实测）' },
           { command: 'ban', description: '封禁用户（站长）' },
           { command: 'unban', description: '解封用户（站长）' },
+          { command: 'deltenant', description: '强制清除分身并释放名额（站长）' },
         ],
         { scope: { type: 'chat', chat_id: adminId } },
       );
     }
   } catch (e) {
-    console.error('[菜单注册失败]', e.description || e.message);
+    console.error('[菜单注册失败]', redactToken(e.description || e.message));
   }
 }
 
 module.exports = {
   createHostBot, setupCommandMenus, TRUST_NOTICE,
   homeView, myView, bindView, helpView, deleteConfirmView, noticeView,
-  escapeHtml, tenantStatusLabel ,
+  escapeHtml, tenantStatusLabel,
 };

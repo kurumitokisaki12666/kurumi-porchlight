@@ -9,7 +9,7 @@
  */
 
 const fs = require('node:fs');
-const os = require('node:os');
+const crypto = require('node:crypto');
 const path = require('node:path');
 const { InputFile } = require('grammy');
 const store = require('./db');
@@ -172,9 +172,11 @@ async function sendDatabaseBackup(ctx) {
     String(now.getMinutes()).padStart(2, '0'),
   ].join('');
   const filename = `porchlight-backup-${stamp}.db`;
-  const tmpFile = path.join(os.tmpdir(), `${filename}-${Date.now()}.tmp`);
+  const tmpDir = path.dirname(config.DB_PATH);
+  const tmpFile = path.join(tmpDir, `.${filename}.${crypto.randomBytes(6).toString('hex')}.tmp`);
   try {
     await store.backupTo(tmpFile);
+    try { fs.chmodSync(tmpFile, 0o600); } catch { /* Windows 忽略 */ }
     await ctx.replyWithDocument(new InputFile(tmpFile, filename), {
       caption: `💾 SQLite 热备份（${fmtTs(Date.now())}）`,
     });
