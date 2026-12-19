@@ -1,0 +1,18 @@
+[Unit]
+Description=porchlight-platform multi-tenant private-chat bot hosting
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/porchlight-platform
+ExecStart=/usr/local/bin/node src/index.js
+Restart=on-failure
+RestartSec=5
+# 租户子进程由平台监督；平台退出时一并清理
+KillMode=control-group
+TimeoutStopSec=15
+MemoryMax=2G
+
+[Install]
+WantedBy=multi-user.target
