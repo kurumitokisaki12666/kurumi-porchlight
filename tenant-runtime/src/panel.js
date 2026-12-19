@@ -207,7 +207,9 @@ const msgActionKb = (user, banned = !!user.banned) => ({
       ]
     : [
         whoButton({ ...user, banned: 0 }),
-        { text: user.trusted ? '⭐ 已信任' : '☆ 信任', callback_data: `bm:trust:${user.id}` },
+        user.trusted
+          ? { text: '⭐ 已信任', callback_data: `bm:trust:askoff:${user.id}` }
+          : { text: '☆ 信任', callback_data: `bm:trust:on:${user.id}` },
         { text: '🚫 封禁', callback_data: 'bm:ask' },
         { text: '🏠 主页', url: `tg://user?id=${user.id}` },
       ]],
@@ -276,11 +278,52 @@ async function handleMsgActionCallback(ctx) {
       await ctx.editMessageReplyMarkup(msgActionKb(fresh, false));
       await ack('✅ 已解封，消息恢复转发');
     } else if (parts[1] === 'trust') {
-      const next = !user.trusted;
-      store.setTrusted(user.id, next);
-      const fresh = store.getUser(user.id);
-      await ctx.editMessageReplyMarkup(msgActionKb(fresh, false));
-      await ack(next ? '⭐ 已加入信任白名单' : '已取消信任白名单');
+      const sub = parts[2];
+      if (sub === 'on') {
+        if (user.trusted) {
+          await ctx.editMessageReplyMarkup(msgActionKb(user, false));
+          await ack('该用户已在信任白名单里');
+        } else {
+          store.setTrusted(user.id, true);
+          const fresh = store.getUser(user.id);
+          await ctx.editMessageReplyMarkup(msgActionKb(fresh, false));
+          await ack('⭐ 已加入信任白名单');
+        }
+      } else if (sub === 'askoff') {
+        if (!user.trusted) {
+          await ctx.editMessageReplyMarkup(msgActionKb(user, false));
+          await ack('该用户当前不在信任白名单里');
+        } else {
+          await ctx.editMessageReplyMarkup({
+            inline_keyboard: [[
+              { text: '🔓 确认取消信任？', callback_data: `bm:trust:off:${user.id}` },
+              { text: '❌ 取消', callback_data: `bm:no:${user.id}` },
+            ]],
+          });
+          await ack();
+        }
+      } else if (sub === 'off') {
+        store.setTrusted(user.id, false);
+        const fresh = store.getUser(user.id);
+        await ctx.editMessageReplyMarkup(msgActionKb(fresh, false));
+        await ack('已取消信任白名单');
+      } else {
+        // 兼容旧消息上的 bm:trust:<id>：未信任则信任；已信任则弹二次确认，避免误取消
+        if (!user.trusted) {
+          store.setTrusted(user.id, true);
+          const fresh = store.getUser(user.id);
+          await ctx.editMessageReplyMarkup(msgActionKb(fresh, false));
+          await ack('⭐ 已加入信任白名单');
+        } else {
+          await ctx.editMessageReplyMarkup({
+            inline_keyboard: [[
+              { text: '🔓 确认取消信任？', callback_data: `bm:trust:off:${user.id}` },
+              { text: '❌ 取消', callback_data: `bm:no:${user.id}` },
+            ]],
+          });
+          await ack('该用户已在信任名单，请确认是否取消');
+        }
+      }
     } else {
       await ack();
     }
