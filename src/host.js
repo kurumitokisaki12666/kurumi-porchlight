@@ -459,9 +459,10 @@ function createHostBot({ config, db, cipher, supervisor, getMe = defaultGetMe })
     }
   });
 
-  bot.on('message:text', async (ctx) => {
+  bot.on('message:text', async (ctx, next) => {
     if (ctx.chat.type !== 'private') return;
-    if (ctx.message.text.startsWith('/')) return;
+    // 命令放行给后面注册的站长命令（/admin 等），否则会被这里吞掉
+    if (ctx.message.text.startsWith('/')) return next();
     const userId = ctx.from.id;
     const token = extractToken(ctx.message.text);
     const wait = awaiting.get(userId);
