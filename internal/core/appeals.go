@@ -36,7 +36,7 @@ func (a *App) offerAppeal(api tg.API, id int64) {
 
 // A separate callback namespace prevents an appeal answer from verifying a visitor.
 func appealQuestion() tg.Question {
-	q := tg.Challenge("mix", false)
+	q := tg.EmojiChallenge()
 	q.Answer = "ap:" + q.Answer
 	for _, row := range q.Keys {
 		for i := range row {

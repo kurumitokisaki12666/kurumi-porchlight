@@ -5,11 +5,11 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
-	"github.com/go-telegram/bot/models"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"porchlight/internal/core"
 	"porchlight/internal/platform"
 	"porchlight/internal/store"
 	"strings"
@@ -44,7 +44,7 @@ func TestMain(m *testing.M) {
 			os.Exit(4)
 		}
 		http.DefaultTransport = transport{string(addr), true}
-		os.Setenv("VERIFY_MODE", "buttons")
+
 		code := run()
 		os.WriteFile("exit", []byte(fmt.Sprint(code)), 0600)
 		os.Exit(code)
@@ -78,7 +78,16 @@ func TestHostAndWorker(t *testing.T) {
 	db.Close()
 	host, child := make(chan object, 4), make(chan object, 4)
 	host <- event(1, 55, token)
-	child <- event(1, 66, "hello")
+	// Exercise a new visitor and an existing verified correspondent separately.
+	a, err := core.Open(core.Config{File: filepath.Join(data, "tenants", "55", "bot.db"), Owner: 55})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.Run("INSERT INTO users(id,verified,first_seen,last_seen) VALUES(66,1,1,1)")
+	a.Close()
+	child <- event(1, 67, "/start")
+	child <- event(2, 66, "hello")
+	animation := make(chan bool, 1)
 	done := make(chan bool, 1)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -118,19 +127,12 @@ func TestHostAndWorker(t *testing.T) {
 			}
 		case "sendMessage", "editMessageText":
 			result = object{"message_id": 100}
-			if r.FormValue("chat_id") == "66" {
-				var kb models.InlineKeyboardMarkup
-				json.Unmarshal([]byte(r.FormValue("reply_markup")), &kb)
-				var x, y int
-				fmt.Sscanf(r.FormValue("text"), "请选择正确结果：%d + %d = ?", &x, &y)
-				for _, row := range kb.InlineKeyboard {
-					for _, b := range row {
-						if b.CallbackData == "vf:ok" || b.CallbackData == fmt.Sprintf("vf:m:%d", x+y) || strings.HasPrefix(b.CallbackData, "vf:e:") && strings.Contains(r.FormValue("text"), b.Text) {
-							child <- object{"update_id": 2, "callback_query": object{"id": "q", "from": object{"id": 66}, "message": event(100, 66, "")["message"], "data": b.CallbackData}}
-						}
-					}
-				}
+		case "sendAnimation":
+			if r.FormValue("chat_id") != "67" || !strings.Contains(r.FormValue("reply_markup"), "换图") {
+				t.Error("missing keypad")
 			}
+			result = object{"message_id": 102}
+			animation <- true
 		case "copyMessage":
 			result = object{"message_id": 101}
 			if r.FormValue("chat_id") == "55" {
@@ -156,6 +158,11 @@ func TestHostAndWorker(t *testing.T) {
 	go func() { exit <- platform.Run(ctx) }()
 	select {
 	case <-done:
+		select {
+		case <-animation:
+		default:
+			t.Error("no animation")
+		}
 		// Wait for the copyMessage response to be committed before requesting shutdown.
 		db, _ := sql.Open("sqlite", filepath.Join(data, "tenants", "55", "bot.db"))
 		for until := time.Now().Add(3 * time.Second); time.Now().Before(until); {

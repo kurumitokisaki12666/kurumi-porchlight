@@ -246,8 +246,8 @@ func (a *App) admin(api tg.API, m *models.Message) {
 }
 func (a *App) settings(api tg.API, mid int) {
 	level := antispam.Labels[a.Setting("antispam_level", "standard")]
-	text := "⚙️ 设置\n🛡️ 反广告强度：" + level + "\n关闭不查。宽松单库命中送审、双库拦截。标准命中即拦截。严格还检查已验证访客。信任访客始终豁免。"
-	keys := tg.Keys{{tg.B("🛡️ 反广告强度："+level, "set:spam")}, {tg.B("验证："+a.Setting("verify_mode", a.Mode), "set:verify")}}
+	text := "⚙️ 设置\n验证：彩色动态图 · 点选字符\n🛡️ 反广告强度：" + level + "\n关闭不查。宽松单库命中送审、双库拦截。标准命中即拦截。严格还检查已验证访客。信任访客始终豁免。"
+	keys := tg.Keys{{tg.B("🛡️ 反广告强度："+level, "set:spam")}}
 	for _, v := range [][2]string{{"silent_ban", "静默封禁"}, {"appeal_on", "允许申诉"}, {"filter_on", "屏蔽词"}, {"probation_on", "观察期"}, {"rate_limit_on", "限流"}, {"autoban_on", "自动封禁"}, {"away_on", "离开回复"}} {
 		def := "1"
 		if v[0] == "away_on" || v[0] == "silent_ban" {
@@ -310,8 +310,6 @@ func (a *App) callback(api tg.API, q *models.CallbackQuery) {
 		switch v {
 		case "spam":
 			a.Set("antispam_level", next(antispam.Levels, a.Setting("antispam_level", "standard")))
-		case "verify":
-			a.Set("verify_mode", next([]string{"buttons", "math", "emoji", "mix"}, a.Setting("verify_mode", a.Mode)))
 		case "silent_ban", "appeal_on", "filter_on", "probation_on", "away_on", "autoban_on", "rate_limit_on":
 			def := "1"
 			if v == "away_on" || v == "silent_ban" {

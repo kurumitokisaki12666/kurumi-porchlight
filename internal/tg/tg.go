@@ -170,64 +170,17 @@ type Question struct {
 	Until              time.Time
 }
 
-func Challenge(mode string, traps bool) Question {
-	kinds := []string{"math", "emoji"}
-	if traps {
-		kinds = append(kinds, "buttons")
-	}
-	if mode != "math" && mode != "emoji" && !(traps && mode == "buttons") {
-		mode = kinds[pick(len(kinds))]
-	}
-	q := Question{Kind: mode, Until: time.Now().Add(5 * time.Minute)}
+// EmojiChallenge is reserved for separate approval and account flows.
+func EmojiChallenge() Question {
 	options := []string{"🐱", "🐻", "🐼", "🐯", "🐸", "🐶"}
-	width := 3
-	switch mode {
-	case "math":
-		if traps {
-			return q
-		} // Private verification uses a rendered problem.
-		a, b := pick(15)+1, pick(15)+1
-		q.Text = fmt.Sprintf("请选择正确结果：%d + %d = ?", a, b)
-		width = 2
-		options = nil
-		for i := 0; i < 4; i++ {
-			options = append(options, strconv.Itoa(a+b+i))
-		}
-		for i := 3; i > 0; i-- {
-			j := pick(i + 1)
-			options[i], options[j] = options[j], options[i]
-		}
-		q.Answer = "vf:m:" + strconv.Itoa(a+b)
-	case "emoji":
-		i := pick(len(options))
-		q.Text = "请找出 " + options[i]
-		q.Answer = fmt.Sprintf("vf:e:%d", i)
-	case "buttons":
-		q.Text = "请点击真人按钮完成验证，注意陷阱。"
-		q.Answer = "vf:ok"
-		options = nil
-		q.Keys = Keys{{B("我是真人", "vf:ok")}}
-	}
-	for i, v := range options {
-		if i%width == 0 {
+	i := pick(len(options))
+	q := Question{Kind: "emoji", Until: time.Now().Add(5 * time.Minute), Text: "请找出 " + options[i], Answer: fmt.Sprintf("vf:e:%d", i)}
+	for j, v := range options {
+		if j%3 == 0 {
 			q.Keys = append(q.Keys, []Button{})
 		}
-		data := "vf:m:" + v
-		if mode == "emoji" {
-			data = fmt.Sprintf("vf:e:%d", i)
-		}
-		q.Keys[i/width] = append(q.Keys[i/width], B(v, data))
+		q.Keys[j/3] = append(q.Keys[j/3], B(v, fmt.Sprintf("vf:e:%d", j)))
 	}
 	q.Keys = append(q.Keys, []Button{B("换一题", "vf:skip")})
-	if traps {
-		j := len(q.Keys) - 1
-		if mode == "buttons" {
-			j = 0
-		}
-		q.Keys[j] = append(q.Keys[j], B("免验证直接进入", "vf:trap"))
-		if pick(2) == 1 {
-			q.Keys[j][0], q.Keys[j][1] = q.Keys[j][1], q.Keys[j][0]
-		}
-	}
 	return q
 }

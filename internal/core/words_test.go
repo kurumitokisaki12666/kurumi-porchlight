@@ -72,7 +72,7 @@ func TestWordMatching(t *testing.T) {
 	f.Set("antispam_level", "off")
 	f.Set("autoban_on", 0)
 	f.send(7, "你好")
-	f.click(7, "vf:ok")
+	f.solve(7)
 	for _, s := range []string{"ＵＳＤＴ", "u\u200bsd\uFEFFt", "U.s-d t"} {
 		if !f.filtered(f.api, f.user(7), s) {
 			t.Fatal(s)

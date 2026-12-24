@@ -10,6 +10,7 @@ import (
 	"log"
 	"os"
 	"porchlight/internal/antispam"
+	"porchlight/internal/core/captcha"
 	"porchlight/internal/store"
 	"porchlight/internal/tg"
 	"strings"
@@ -21,14 +22,14 @@ var schema string
 
 type Config struct {
 	Owner                             int64
-	File, Mode                        string
+	File                              string
 	Log, Seed, DisableBroadcast       bool
 	Retention, Probation, Window, Max int
 	Spam                              antispam.Config
 }
 
 func ConfigEnv() Config {
-	c := Config{Owner: tg.ID(os.Getenv("ADMIN_ID")), File: tg.Env("DB_PATH", "data/bot.db"), Mode: tg.Env("VERIFY_MODE", "mix"), Log: tg.Bool("MESSAGE_LOG", true), Seed: tg.Bool("DEFAULT_WORDS", true), DisableBroadcast: tg.Bool("DISABLE_BROADCAST", false), Retention: tg.Num("RETENTION_DAYS", 90), Probation: tg.Num("PROBATION_COUNT", 3), Window: tg.Num("RATE_LIMIT_WINDOW_SEC", 10), Max: tg.Num("RATE_LIMIT_MAX", 8)}
+	c := Config{Owner: tg.ID(os.Getenv("ADMIN_ID")), File: tg.Env("DB_PATH", "data/bot.db"), Log: tg.Bool("MESSAGE_LOG", true), Seed: tg.Bool("DEFAULT_WORDS", true), DisableBroadcast: tg.Bool("DISABLE_BROADCAST", false), Retention: tg.Num("RETENTION_DAYS", 90), Probation: tg.Num("PROBATION_COUNT", 3), Window: tg.Num("RATE_LIMIT_WINDOW_SEC", 10), Max: tg.Num("RATE_LIMIT_MAX", 8)}
 	c.Spam.InternalURL = tg.Env("ANTISPAM_API_URL", "")
 	if c.Spam.InternalURL != "" {
 		c.Spam.Token = os.Getenv("ANTISPAM_INTERNAL_TOKEN")
@@ -43,12 +44,14 @@ type held struct {
 	Until time.Time
 }
 type session struct {
-	Appeal     *appealState
-	Question   tg.Question
-	Challenges []time.Time
-	Pending    []*models.Message
-	Times      []time.Time
-	Last       time.Time
+	Appeal      *appealState
+	Question    imageChallenge
+	failures    int
+	lockedUntil time.Time
+	Challenges  []time.Time
+	Pending     []*models.Message
+	Times       []time.Time
+	Last        time.Time
 }
 type App struct {
 	wordsCache []string
@@ -192,14 +195,20 @@ func (a *App) Handle(api tg.API, u *models.Update) {
 		a.visitors[id] = s
 	}
 	s.Last = now
-	if !user.On("verified") && !user.On("trusted") && a.answerAnimation(api, id, s, m.Text) {
-		return
+	if !user.On("verified") && !user.On("trusted") {
+		if now.Before(s.lockedUntil) {
+			return
+		}
+		if s.Question.message != 0 && captcha.LooksLikeAnswer(m.Text) {
+			api.Send(id, "请直接点选图下方的字符按钮。", nil)
+			return
+		}
 	}
 	once := a.Setting(onceKey(id), "") == "1"
 	action, reason := a.spam.Decide(api.Ctx, id, a.Setting("antispam_level", "standard"), user.On("verified"), user.On("trusted") || once)
 	start := strings.HasPrefix(m.Text, "/start")
 	if action != antispam.Pass {
-		s.Question = tg.Question{}
+		s.Question = imageChallenge{}
 		s.Pending = nil
 		if action == antispam.Block {
 			a.block(api, m, user, reason)
@@ -218,7 +227,7 @@ func (a *App) Handle(api tg.API, u *models.Update) {
 		if !start && len(s.Pending) < 10 && (!once || len(s.Pending) == 0) {
 			s.Pending = append(s.Pending, m)
 		}
-		if start || now.After(s.Question.Until) {
+		if start || now.After(s.Question.until) {
 			a.ask(api, id, s)
 		} else {
 			api.Send(id, "请先完成上方验证。", nil)
@@ -259,38 +268,7 @@ func (a *App) welcome() string {
 	}
 	return "现在可以直接发消息了。"
 }
-func (a *App) verify(api tg.API, q *models.CallbackQuery) {
-	id := q.From.ID
-	s := a.visitors[id]
-	u := a.user(id)
-	if s == nil || u == nil || u.On("banned") || u.On("verified") || s.Question.Answer == "" {
-		api.Ack(q, "验证已结束，请重新发送消息")
-		return
-	}
-	if s.Question.Kind == "math" {
-		api.Ack(q, "请完成当前验证")
-		return
-	}
-	if q.Data == "vf:trap" {
-		a.Run("UPDATE users SET strikes=strikes+1 WHERE id=?", id)
-		if u.Int("strikes") >= 1 {
-			a.ban(id, "验证陷阱")
-			api.Ack(q, "已封禁")
-			api.Send(a.Owner, "验证陷阱自动封禁 "+label(u), nil)
-		} else {
-			api.Ack(q, "这是陷阱，再点一次将被封禁")
-		}
-		return
-	}
-	if time.Now().After(s.Question.Until) || q.Data != s.Question.Answer {
-		api.Ack(q, "已换题")
-		api.Delete(id, q.Message.Message.ID)
-		a.ask(api, id, s)
-		return
-	}
-	a.finishVerification(api, id, s, q)
-}
-func (a *App) finishVerification(api tg.API, id int64, s *session, q *models.CallbackQuery) {
+func (a *App) finishVerification(api tg.API, id int64, s *session) {
 	u := a.user(id)
 	// A decision can change while the challenge is on screen.
 	once := a.Setting(onceKey(id), "") == "1"
@@ -300,11 +278,8 @@ func (a *App) finishVerification(api tg.API, id int64, s *session, q *models.Cal
 	}
 	msgs := s.Pending
 	s.Pending = nil
-	s.Question = tg.Question{}
+	s.Question = imageChallenge{}
 	if action != antispam.Pass {
-		if q != nil {
-			api.Ack(q, "")
-		}
 		for _, m := range msgs {
 			if action == antispam.Block {
 				a.block(api, m, u, reason)
@@ -315,12 +290,7 @@ func (a *App) finishVerification(api tg.API, id int64, s *session, q *models.Cal
 		return
 	}
 	a.Run("UPDATE users SET verified=1,verified_at=? WHERE id=?", time.Now().UnixMilli(), id)
-	if q != nil {
-		api.Ack(q, "验证通过")
-		api.Edit(id, q.Message.Message.ID, "验证通过！"+a.welcome(), nil)
-	} else {
-		api.Send(id, "验证通过！"+a.welcome(), nil)
-	}
+	api.Send(id, "验证通过！"+a.welcome(), nil)
 	for _, m := range msgs {
 		a.forward(api, m, false)
 	}

@@ -68,7 +68,7 @@ func TestAppealDecisions(t *testing.T) {
 			}
 			if op == "ok" {
 				f.send(3, "一次")
-				f.click(3, "vf:ok")
+				f.solve(3)
 				f.send(3, "第二次")
 				if strings.Count(f.all(), "copyMessage 100") != 1 || f.Setting(onceKey(3), "") != "" {
 					t.Fatal(f.all())
@@ -115,7 +115,7 @@ func TestSilentBanSwitch(t *testing.T) {
 	f.Set("autoban_max", 1)
 	for _, id := range []int64{7, 8} {
 		f.send(id, "hello")
-		f.click(id, "vf:ok")
+		f.solve(id)
 		if id == 8 {
 			f.click(100, "set:silent_ban")
 		}

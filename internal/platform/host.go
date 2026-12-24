@@ -119,7 +119,7 @@ func (h *Host) menu(api tg.API, id int64) {
 	api.Send(id, "🕰 分身 No."+r["clone_no"]+" @"+r["bot_username"]+" · "+r["status"], tg.Keys{{toggle, tg.B("更换 Token", "replace")}, {tg.B("删除分身", "delete"), tg.B("刷新", "home")}})
 }
 func (h *Host) challenge(api tg.API, id int64) {
-	c := tg.Challenge("mix", false)
+	c := tg.EmojiChallenge()
 	h.Run("INSERT OR REPLACE INTO challenges(user_id,answer,kind,expires_at) VALUES(?,?,?,?)", id, c.Answer[5:], c.Kind, c.Until.UnixMilli())
 	api.Send(id, "🕰 本体验证 · "+c.Text, c.Keys)
 }

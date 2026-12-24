@@ -30,7 +30,7 @@ type fixture struct {
 
 func fixtureFor(t *testing.T) *fixture {
 	t.Setenv("ENABLE_CAS", "true")
-	a, e := Open(Config{File: filepath.Join(t.TempDir(), "bot.db"), Owner: 100, Mode: "buttons", Seed: true, Log: true, Max: 2, Window: 10})
+	a, e := Open(Config{File: filepath.Join(t.TempDir(), "bot.db"), Owner: 100, Seed: true, Log: true, Max: 2, Window: 10})
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -58,11 +58,11 @@ func fixtureFor(t *testing.T) *fixture {
 			} else {
 				defer file.Close()
 				g, e := gif.DecodeAll(file)
-				if e != nil || len(g.Image) < 2 || r.FormValue("caption") != "" || r.FormValue("reply_markup") != "" {
+				if e != nil || len(g.Image) < 2 || r.FormValue("caption") != "" || !strings.Contains(r.FormValue("reply_markup"), "退格") {
 					t.Error("invalid animation", e)
 				}
 			}
-			fmt.Fprint(w, `{"ok":true,"result":{"message_id":123}}`)
+			fmt.Fprint(w, `{"ok":true,"result":{"message_id":9}}`)
 		case "setMessageReaction":
 			f.reactions = append(f.reactions, r.FormValue("chat_id")+"/"+r.FormValue("message_id")+"/"+r.FormValue("reaction"))
 			if f.reactionStatus != 0 {
@@ -147,7 +147,7 @@ func TestVerifyRelayReply(t *testing.T) {
 	f := fixtureFor(t)
 	f.Set("antispam_level", "off")
 	f.send(3, "第一条")
-	f.click(3, "vf:ok")
+	f.solve(3)
 	if !f.user(3).On("verified") {
 		t.Fatal("not verified")
 	}
@@ -179,7 +179,7 @@ func TestLegacyAndBackup(t *testing.T) {
 	f := fixtureFor(t)
 	f.Set("antispam_level", "off")
 	f.send(4, "你好")
-	f.click(4, "vf:ok")
+	f.solve(4)
 	f.Run("UPDATE users SET cas_checked=1,cas_bad=1 WHERE id=4")
 	f.Set("antispam_level", "standard")
 	f.send(4, "不再依赖旧列")
@@ -200,7 +200,7 @@ func TestFilters(t *testing.T) {
 	f := fixtureFor(t)
 	f.Set("antispam_level", "off")
 	f.send(5, "你好")
-	f.click(5, "vf:ok")
+	f.solve(5)
 	f.send(100, "/ar add 时间 | 全天")
 	f.send(5, "时间")
 	f.send(5, "Ｕ.Ｓ.Ｄ.Ｔ")

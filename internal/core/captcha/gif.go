@@ -1,15 +1,14 @@
-// Package captcha generates arithmetic animations without external fonts or files.
+// Package captcha generates animated character challenges without external fonts or files.
 package captcha
 
 import (
 	"bytes"
 	"crypto/rand"
-	"fmt"
 	"image"
-	"image/color"
 	"image/gif"
 	"math"
 	"math/big"
+	"strings"
 )
 
 func pick(n int) int {
@@ -20,54 +19,81 @@ func pick(n int) int {
 	return int(x.Int64())
 }
 
-func problem() (string, int) {
-	roll := pick(100)
-	switch {
-	case roll < 4:
-		a, b, c := 3+pick(7), 3+pick(7), 2+pick(8)
-		return fmt.Sprintf("%d×%d+%d=?", a, b, c), a*b + c
-	case roll < 34:
-		a, b := 4+pick(9), 4+pick(9)
-		return fmt.Sprintf("%d×%d=?", a, b), a * b
-	case roll < 67:
-		a := 21 + pick(79)
-		b := 10 + pick(a-10)
-		return fmt.Sprintf("%d-%d=?", a, b), a - b
-	default:
-		a := 10 + pick(90)
-		b := 10 + pick(min(90, 141-a))
-		return fmt.Sprintf("%d+%d=?", a, b), a + b
+const Length = 6
+
+const digits = "2346789"
+const letters = "AEFHKMPRTY"
+const symbols = "#?*@"
+const alphabet = digits + letters + symbols
+
+func shuffle(b []byte) {
+	for i := len(b) - 1; i > 0; i-- {
+		j := pick(i + 1)
+		b[i], b[j] = b[j], b[i]
 	}
 }
 
-func New() ([]byte, int, error) {
-	text, answer := problem()
-	data, err := render(text)
-	return data, answer, err
+// The keyboard has a fixed mix regardless of which characters form the answer.
+func problem() (string, string) {
+	var keys []byte
+	for _, group := range []struct {
+		set   string
+		count int
+	}{{digits, 6}, {letters, 6}, {symbols, 4}} {
+		b := []byte(group.set)
+		shuffle(b)
+		keys = append(keys, b[:group.count]...)
+	}
+	shuffle(keys)
+	for {
+		code := make([]byte, Length)
+		for i := range code {
+			code[i] = keys[pick(len(keys))]
+		}
+		text := string(code)
+		if strings.ContainsAny(text, digits) && strings.ContainsAny(text, letters) && strings.ContainsAny(text, symbols) {
+			return text, string(keys)
+		}
+	}
+}
+
+func New() ([]byte, string, string, error) {
+	code, keys := problem()
+	data, err := render(code)
+	return data, code, keys, err
+}
+
+func LooksLikeAnswer(text string) bool {
+	text = strings.ToUpper(strings.TrimSpace(text))
+	return len(text) > 0 && strings.Trim(text, "0123456789 ") == "" || len(text) == Length && strings.Trim(text, alphabet) == "" && strings.ContainsAny(text, symbols)
 }
 
 // Stroke paths in a 24 by 36 grid. Separate paths lift the pen.
 var paths = map[rune][][]int{
-	'0': {{7, 0, 17, 0, 23, 7, 23, 29, 17, 36, 7, 36, 1, 29, 1, 7, 7, 0}},
-	'1': {{4, 8, 13, 0, 13, 36}, {4, 36, 22, 36}},
 	'2': {{1, 8, 6, 1, 17, 0, 23, 6, 22, 14, 1, 36, 23, 36}},
 	'3': {{1, 3, 9, 0, 18, 1, 23, 7, 20, 14, 11, 17, 20, 19, 24, 26, 20, 34, 9, 36, 1, 32}},
 	'4': {{18, 36, 18, 0, 0, 24, 24, 24}},
-	'5': {{22, 0, 3, 0, 2, 16, 12, 14, 20, 16, 24, 23, 22, 31, 16, 36, 7, 36, 1, 32}},
 	'6': {{21, 2, 15, 0, 8, 2, 2, 11, 1, 25, 5, 34, 14, 36, 21, 32, 23, 24, 19, 17, 11, 15, 2, 20}},
 	'7': {{0, 0, 24, 0, 7, 36}},
 	'8': {{12, 17, 3, 12, 2, 6, 7, 0, 17, 0, 22, 6, 21, 12, 12, 17, 2, 23, 1, 30, 7, 36, 17, 36, 23, 30, 22, 23, 12, 17}},
 	'9': {{22, 16, 14, 21, 6, 19, 1, 12, 3, 4, 10, 0, 18, 2, 23, 11, 22, 25, 16, 34, 9, 36, 3, 34}},
-	'+': {{1, 18, 23, 18}, {12, 7, 12, 29}},
-	'-': {{2, 18, 22, 18}},
-	'×': {{3, 9, 21, 27}, {3, 27, 21, 9}},
-	'=': {{2, 13, 22, 13}, {2, 23, 22, 23}},
-	'?': {{2, 8, 6, 2, 13, 0, 21, 3, 23, 10, 19, 16, 12, 21, 12, 25}, {12, 35, 12, 36}},
+	'A': {{0, 36, 12, 0, 24, 36}, {5, 23, 19, 23}},
+	'E': {{23, 0, 2, 0, 2, 36, 23, 36}, {2, 18, 19, 18}},
+	'F': {{23, 0, 2, 0, 2, 36}, {2, 17, 19, 17}},
+	'H': {{1, 0, 1, 36}, {23, 0, 23, 36}, {1, 18, 23, 18}},
+	'K': {{1, 0, 1, 36}, {23, 0, 1, 21}, {10, 13, 24, 36}},
+	'M': {{0, 36, 0, 0, 12, 20, 24, 0, 24, 36}},
+	'P': {{1, 36, 1, 0, 16, 0, 23, 5, 23, 14, 16, 19, 1, 19}},
+	'R': {{1, 36, 1, 0, 16, 0, 23, 5, 23, 14, 16, 19, 1, 19}, {11, 19, 24, 36}},
+	'T': {{0, 0, 24, 0}, {12, 0, 12, 36}},
+	'Y': {{0, 0, 12, 18, 24, 0}, {12, 18, 12, 36}},
+	'#': {{8, 1, 4, 35}, {21, 1, 17, 35}, {0, 11, 24, 11}, {0, 25, 24, 25}},
+	'?': {{2, 7, 7, 0, 17, 0, 22, 5, 22, 11, 12, 21, 12, 24}, {12, 35, 12, 36}},
+	'*': {{12, 2, 12, 34}, {0, 10, 24, 26}, {0, 26, 24, 10}},
+	'@': {{21, 34, 12, 36, 2, 32, -2, 23, -2, 11, 4, 2, 15, 0, 24, 5, 27, 15, 24, 24, 18, 25, 18, 11, 11, 10, 6, 16, 7, 23, 12, 25, 18, 20}},
 }
 
-const height = 96
-
-var colors = color.Palette{color.RGBA{246, 249, 255, 255}, color.RGBA{21, 49, 83, 255}}
+const height = 104
 
 func line(im *image.Paletted, x, y, u, v, w int) {
 	steps := max(1, abs(u-x), abs(v-y))
@@ -91,17 +117,16 @@ func abs(x int) int {
 
 func render(text string) ([]byte, error) {
 	chars := []rune(text)
-	width := len(chars)*34 + 40
+	width := len(chars)*38 + 40
 	bounds := image.Rect(0, 0, width, height)
-	base := image.NewPaletted(bounds, colors)
+	base := image.NewPaletted(bounds, inks)
 	for i, ch := range chars {
 		angle := pick(61) - 30
-		// Keep plus and multiplication distinguishable even while rippling.
-		if ch == '+' || ch == '×' {
-			angle /= 3
+		if strings.ContainsRune(symbols, ch) {
+			angle /= 2
 		}
 		s, c := math.Sincos(float64(angle) * math.Pi / 180)
-		cx, cy := 37+34*i+pick(3)-1, 48+pick(11)-5
+		cx, cy := 39+38*i+pick(3)-1, 52+pick(11)-5
 		for _, p := range paths[ch] {
 			var x, y int
 			for j := 0; j < len(p); j += 2 {
@@ -123,8 +148,9 @@ func render(text string) ([]byte, error) {
 	phase := float64(pick(628)) / 100
 	anim := &gif.GIF{}
 	const frames = 16
+	seed := pick(width)
 	for f := 0; f < frames; f++ {
-		im := image.NewPaletted(bounds, colors)
+		im := image.NewPaletted(bounds, inks)
 		t := 2 * math.Pi * float64(f) / frames
 		dx := make([]int, height)
 		for y := range dx {
@@ -139,7 +165,7 @@ func render(text string) ([]byte, error) {
 		for i := 0; i < 3; i++ {
 			var prev int
 			for x := 0; x < width; x++ {
-				y := 24 + 24*i + int(13*math.Sin(float64(x)/(26+float64(i)*4)+phase+float64(i)*2+t))
+				y := 26 + 26*i + int(13*math.Sin(float64(x)/(26+float64(i)*4)+phase+float64(i)*2+t))
 				if x > 0 {
 					line(im, x-1, prev, x, y, 2)
 				}
@@ -160,11 +186,7 @@ func render(text string) ([]byte, error) {
 			l := float64(8 + pick(9))
 			line(im, x, y, x+int(math.Round(l*c)), y+int(math.Round(l*s)), 2)
 		}
-		for y := 0; y < height; y++ {
-			for j := 0; j < 4; j++ {
-				im.SetColorIndex((f*width/frames+y/4+j)%width, y, 0)
-			}
-		}
+		overlay(im, t, seed)
 		anim.Image = append(anim.Image, im)
 		anim.Delay = append(anim.Delay, 12)
 	}
