@@ -1,0 +1,128 @@
+package core
+
+import (
+	"github.com/go-telegram/bot/models"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestAppealDecisions(t *testing.T) {
+	for _, op := range []string{"ok", "no", "trust"} {
+		t.Run(op, func(t *testing.T) {
+			f := fixtureFor(t)
+			f.Set("antispam_level", "strict")
+			f.hit(3)
+			f.send(3, "你好")
+			f.send(3, "你好")
+			if strings.Count(f.all(), "申请解封") != 1 {
+				t.Fatal(f.all())
+			}
+			f.Set(noticeKey(3), time.Now().Add(-10*time.Minute).UnixMilli())
+			f.send(3, "你好")
+			if strings.Count(f.all(), "申请解封") != 2 {
+				t.Fatal("reminder")
+			}
+			f.click(3, "ap:start")
+			s := f.visitors[3]
+			if s.Appeal == nil || s.Appeal.Question.Kind == "buttons" {
+				t.Fatal("missing challenge")
+			}
+			f.click(3, "vf:ok")
+			f.click(3, s.Appeal.Question.Answer)
+			if f.user(3).On("verified") || f.user(3).On("trusted") || s.Appeal.WaitingUntil.IsZero() {
+				t.Fatal("premature pass")
+			}
+			f.send(3, "")
+			f.send(3, strings.Repeat("文", 501))
+			if !strings.Contains(f.all(), "1 到 500 字") || f.One("SELECT * FROM appeals") != nil {
+				t.Fatal("text validation")
+			}
+			f.send(3, strings.Repeat("文", 500))
+			f.click(3, "ap:start")
+			if s.Appeal != nil || !strings.Contains(f.all(), "ap:ok:3") {
+				t.Fatal("pending")
+			}
+			f.click(4, "ap:"+op+":3")
+			forged := message(4, "")
+			f.Handle(f.api, &models.Update{CallbackQuery: &models.CallbackQuery{ID: "forged", Data: "ap:" + op + ":3", From: models.User{ID: 100}, Message: models.MaybeInaccessibleMessage{Message: forged}}})
+			if f.One("SELECT * FROM appeals")["status"] != "pending" {
+				t.Fatal("permissions")
+			}
+			f.click(100, "ap:"+op+":3")
+			f.click(100, "ap:trust:3")
+			r := f.One("SELECT * FROM appeals")
+			if r["platforms"] != "LOLS" || r.Int("decided_at") == 0 || f.user(3).On("trusted") != (op == "trust") {
+				t.Fatal(r)
+			}
+			want := "approved"
+			if op == "no" {
+				want = "rejected"
+			}
+			if r["status"] != want {
+				t.Fatal(r)
+			}
+			f.click(3, "ap:start")
+			if s.Appeal != nil {
+				t.Fatal("duplicate")
+			}
+			if op == "ok" {
+				f.send(3, "一次")
+				f.click(3, "vf:ok")
+				f.send(3, "第二次")
+				if strings.Count(f.all(), "copyMessage 100") != 1 || f.Setting(onceKey(3), "") != "" {
+					t.Fatal(f.all())
+				}
+			}
+		})
+	}
+}
+func TestAppealBoundaries(t *testing.T) {
+	f := fixtureFor(t)
+	f.hit(6)
+	f.send(6, "你好")
+	f.click(6, "ap:start")
+	s := f.visitors[6]
+	f.click(6, s.Appeal.Question.Answer)
+	s.Appeal.WaitingUntil = time.Now().Add(-time.Second)
+	f.send(6, "太迟了")
+	if f.One("SELECT * FROM appeals") != nil {
+		t.Fatal("expired")
+	}
+	f.send(100, "/ban 6")
+	f.click(6, "ap:start")
+	if f.visitors[6] != nil || !f.user(6).On("banned") {
+		t.Fatal("manual ban")
+	}
+	f.send(100, "/unban 6")
+	f.click(100, "set:appeal_on")
+	f.send(6, "再试")
+	f.click(6, "ap:start")
+	if f.user(6).On("trusted") || f.Setting(onceKey(6), "") != "" || f.visitors[6].Appeal != nil {
+		t.Fatal("unban exemption")
+	}
+	f.click(100, "set:appeal_on")
+	f.Set("antispam_level", "off")
+	f.send(8, "hello")
+	f.click(8, "ap:start")
+	if f.visitors[8].Appeal != nil {
+		t.Fatal("not blocked")
+	}
+}
+func TestSilentBanSwitch(t *testing.T) {
+	f := fixtureFor(t)
+	f.Set("antispam_level", "off")
+	f.Set("autoban_max", 1)
+	for _, id := range []int64{7, 8} {
+		f.send(id, "hello")
+		f.click(id, "vf:ok")
+		if id == 8 {
+			f.click(100, "set:silent_ban")
+		}
+		before := f.all()
+		f.send(id, "usdt")
+		if !f.user(id).On("banned") || (f.all() == before) != (id == 8) {
+			t.Fatal("silent ban", id)
+		}
+	}
+}

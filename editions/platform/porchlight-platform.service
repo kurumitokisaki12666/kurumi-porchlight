@@ -1,0 +1,25 @@
+[Unit]
+Description=Porchlight platform
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=porchlight
+Group=porchlight
+WorkingDirectory=/opt/porchlight-platform
+ExecStart=/opt/porchlight-platform/kurumi-porchlight
+KillMode=mixed
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=25
+UMask=0077
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/porchlight-platform/data
+Environment=TMPDIR=/opt/porchlight-platform/data
+MemoryMax=3G
+
+[Install]
+WantedBy=multi-user.target

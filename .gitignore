@@ -1,0 +1,10 @@
+.env
+.env.*
+!.env.example
+data/
+*.db*
+dist/
+*.log
+*.exe
+/tg-porchlight
+/kurumi-porchlight
