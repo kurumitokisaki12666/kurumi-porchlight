@@ -70,7 +70,7 @@ type API struct {
 type Handler func(API, *models.Update)
 
 func New(token string, handler Handler, onAuth func()) (*bot.Bot, error) {
-	return bot.New(token, bot.WithSkipGetMe(), bot.WithNotAsyncHandlers(), bot.WithWorkers(1),
+	return bot.New(token, bot.WithSkipGetMe(), bot.WithAllowedUpdates(bot.AllowedUpdates{"message", "edited_message", "callback_query", "message_reaction"}), bot.WithNotAsyncHandlers(), bot.WithWorkers(1),
 		bot.WithHTTPClient(30*time.Second, &http.Client{Timeout: 40 * time.Second}),
 		bot.WithErrorsHandler(func(e error) {
 			if errors.Is(e, bot.ErrorUnauthorized) {
@@ -183,6 +183,9 @@ func Challenge(mode string, traps bool) Question {
 	width := 3
 	switch mode {
 	case "math":
+		if traps {
+			return q
+		} // Private verification uses a rendered problem.
 		a, b := pick(15)+1, pick(15)+1
 		q.Text = fmt.Sprintf("请选择正确结果：%d + %d = ?", a, b)
 		width = 2

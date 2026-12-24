@@ -43,11 +43,12 @@ type held struct {
 	Until time.Time
 }
 type session struct {
-	Appeal   *appealState
-	Question tg.Question
-	Pending  []*models.Message
-	Times    []time.Time
-	Last     time.Time
+	Appeal     *appealState
+	Question   tg.Question
+	Challenges []time.Time
+	Pending    []*models.Message
+	Times      []time.Time
+	Last       time.Time
 }
 type App struct {
 	wordsCache []string
@@ -135,6 +136,10 @@ func (a *App) ban(id int64, reason string) {
 }
 func (a *App) Handle(api tg.API, u *models.Update) {
 	a.clean()
+	if r := u.MessageReaction; r != nil {
+		a.react(api, r)
+		return
+	}
 	if q := u.CallbackQuery; q != nil {
 		if !tg.Valid(q) {
 			return
@@ -187,6 +192,9 @@ func (a *App) Handle(api tg.API, u *models.Update) {
 		a.visitors[id] = s
 	}
 	s.Last = now
+	if !user.On("verified") && !user.On("trusted") && a.answerAnimation(api, id, s, m.Text) {
+		return
+	}
 	once := a.Setting(onceKey(id), "") == "1"
 	action, reason := a.spam.Decide(api.Ctx, id, a.Setting("antispam_level", "standard"), user.On("verified"), user.On("trusted") || once)
 	start := strings.HasPrefix(m.Text, "/start")
@@ -211,8 +219,7 @@ func (a *App) Handle(api tg.API, u *models.Update) {
 			s.Pending = append(s.Pending, m)
 		}
 		if start || now.After(s.Question.Until) {
-			s.Question = tg.Challenge(a.Setting("verify_mode", a.Mode), true)
-			api.Send(id, s.Question.Text, s.Question.Keys)
+			a.ask(api, id, s)
 		} else {
 			api.Send(id, "请先完成上方验证。", nil)
 		}
@@ -260,6 +267,10 @@ func (a *App) verify(api tg.API, q *models.CallbackQuery) {
 		api.Ack(q, "验证已结束，请重新发送消息")
 		return
 	}
+	if s.Question.Kind == "math" {
+		api.Ack(q, "请完成当前验证")
+		return
+	}
 	if q.Data == "vf:trap" {
 		a.Run("UPDATE users SET strikes=strikes+1 WHERE id=?", id)
 		if u.Int("strikes") >= 1 {
@@ -272,11 +283,15 @@ func (a *App) verify(api tg.API, q *models.CallbackQuery) {
 		return
 	}
 	if time.Now().After(s.Question.Until) || q.Data != s.Question.Answer {
-		s.Question = tg.Challenge(a.Setting("verify_mode", a.Mode), true)
 		api.Ack(q, "已换题")
-		api.Edit(id, q.Message.Message.ID, s.Question.Text, s.Question.Keys)
+		api.Delete(id, q.Message.Message.ID)
+		a.ask(api, id, s)
 		return
 	}
+	a.finishVerification(api, id, s, q)
+}
+func (a *App) finishVerification(api tg.API, id int64, s *session, q *models.CallbackQuery) {
+	u := a.user(id)
 	// A decision can change while the challenge is on screen.
 	once := a.Setting(onceKey(id), "") == "1"
 	action, reason := a.spam.Decide(api.Ctx, id, a.Setting("antispam_level", "standard"), false, u.On("trusted") || once)
@@ -287,7 +302,9 @@ func (a *App) verify(api tg.API, q *models.CallbackQuery) {
 	s.Pending = nil
 	s.Question = tg.Question{}
 	if action != antispam.Pass {
-		api.Ack(q, "")
+		if q != nil {
+			api.Ack(q, "")
+		}
 		for _, m := range msgs {
 			if action == antispam.Block {
 				a.block(api, m, u, reason)
@@ -298,8 +315,12 @@ func (a *App) verify(api tg.API, q *models.CallbackQuery) {
 		return
 	}
 	a.Run("UPDATE users SET verified=1,verified_at=? WHERE id=?", time.Now().UnixMilli(), id)
-	api.Ack(q, "验证通过")
-	api.Edit(id, q.Message.Message.ID, "验证通过！"+a.welcome(), nil)
+	if q != nil {
+		api.Ack(q, "验证通过")
+		api.Edit(id, q.Message.Message.ID, "验证通过！"+a.welcome(), nil)
+	} else {
+		api.Send(id, "验证通过！"+a.welcome(), nil)
+	}
 	for _, m := range msgs {
 		a.forward(api, m, false)
 	}

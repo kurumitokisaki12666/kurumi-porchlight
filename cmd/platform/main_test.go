@@ -44,6 +44,7 @@ func TestMain(m *testing.M) {
 			os.Exit(4)
 		}
 		http.DefaultTransport = transport{string(addr), true}
+		os.Setenv("VERIFY_MODE", "buttons")
 		code := run()
 		os.WriteFile("exit", []byte(fmt.Sprint(code)), 0600)
 		os.Exit(code)
@@ -102,6 +103,9 @@ func TestHostAndWorker(t *testing.T) {
 			}
 			result = object{"id": id, "is_bot": true, "username": "test_bot"}
 		case "getUpdates":
+			if r.FormValue("allowed_updates") != `["message","edited_message","callback_query","message_reaction"]` {
+				t.Error("allowed_updates", r.FormValue("allowed_updates"))
+			}
 			queue := child
 			if isHost {
 				queue = host

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"github.com/go-telegram/bot"
 	"github.com/go-telegram/bot/models"
+	"image/gif"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -18,11 +19,13 @@ import (
 
 type fixture struct {
 	*App
-	api      tg.API
-	mu       sync.Mutex
-	calls    []string
-	replies  []string
-	badQuote bool
+	api            tg.API
+	mu             sync.Mutex
+	calls          []string
+	replies        []string
+	badQuote       bool
+	reactions      []string
+	reactionStatus int
 }
 
 func fixtureFor(t *testing.T) *fixture {
@@ -48,6 +51,26 @@ func fixtureFor(t *testing.T) *fixture {
 			}
 		}
 		switch filepath.Base(r.URL.Path) {
+		case "sendAnimation":
+			file, _, err := r.FormFile("animation")
+			if err != nil {
+				t.Error(err)
+			} else {
+				defer file.Close()
+				g, e := gif.DecodeAll(file)
+				if e != nil || len(g.Image) < 2 || r.FormValue("caption") != "" || r.FormValue("reply_markup") != "" {
+					t.Error("invalid animation", e)
+				}
+			}
+			fmt.Fprint(w, `{"ok":true,"result":{"message_id":123}}`)
+		case "setMessageReaction":
+			f.reactions = append(f.reactions, r.FormValue("chat_id")+"/"+r.FormValue("message_id")+"/"+r.FormValue("reaction"))
+			if f.reactionStatus != 0 {
+				w.WriteHeader(f.reactionStatus)
+				fmt.Fprintf(w, `{"ok":false,"error_code":%d,"description":"message unavailable"}`, f.reactionStatus)
+				return
+			}
+			fmt.Fprint(w, `{"ok":true,"result":true}`)
 		case "answerCallbackQuery", "deleteMessage":
 			fmt.Fprint(w, `{"ok":true,"result":true}`)
 		default:
