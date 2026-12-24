@@ -1,0 +1,10 @@
+services:
+  porchlight:
+    build: .
+    restart: unless-stopped
+    env_file: .env
+    read_only: true
+    environment:
+      TMPDIR: /app/data
+    volumes:
+      - ./data:/app/data

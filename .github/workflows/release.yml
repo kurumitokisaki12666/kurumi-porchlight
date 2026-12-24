@@ -1,0 +1,27 @@
+name: Release
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: test "$GITHUB_REF_NAME" = "v$(cat VERSION)"
+      - run: go test ./...
+      - run: scripts/docs.sh --check && scripts/check-brand-isolation.sh
+      - run: scripts/release.sh
+      - run: scripts/smoke.sh
+      - uses: softprops/action-gh-release@v2
+        with:
+          fail_on_unmatched_files: true
+          body_path: RELEASE.md
+          files: |
+            dist/*.zip
+            dist/*.tar.gz
+            dist/SHA256SUMS.txt

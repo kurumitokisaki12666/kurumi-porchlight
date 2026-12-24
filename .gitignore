@@ -1,11 +1,10 @@
-node_modules/
 .env
 .env.*
 !.env.example
 data/
-logs/
+*.db*
+dist/
 *.log
-*.db
-*.db-journal
-*.db-wal
-*.db-shm
+*.exe
+/tg-porchlight
+/kurumi-porchlight

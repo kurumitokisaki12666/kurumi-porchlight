@@ -1,0 +1,186 @@
+package tg
+
+import (
+	"context"
+	"crypto/rand"
+	"errors"
+	"fmt"
+	"github.com/go-telegram/bot"
+	"github.com/go-telegram/bot/models"
+	"github.com/joho/godotenv"
+	"log"
+	"math/big"
+	"net/http"
+	"os"
+	"os/signal"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+)
+
+type Button = models.InlineKeyboardButton
+type Keys = [][]Button
+
+func B(text, data string) Button { return Button{Text: text, CallbackData: data} }
+func Env(k, def string) string {
+	v := strings.TrimSpace(os.Getenv(k))
+	if v == "" {
+		return def
+	}
+	return v
+}
+func Num(k string, def int) int {
+	v, e := strconv.Atoi(Env(k, ""))
+	if e != nil || v < 0 {
+		return def
+	}
+	return v
+}
+func Bool(k string, def bool) bool {
+	v := strings.ToLower(Env(k, ""))
+	if v == "" {
+		return def
+	}
+	return v == "true" || v == "yes" || v == "1" || v == "on"
+}
+func ID(s string) int64 { v, _ := strconv.ParseInt(s, 10, 64); return v }
+func Clip(s string, n int) string {
+	r := []rune(s)
+	if len(r) > n {
+		return string(r[:n]) + "…"
+	}
+	return s
+}
+func Context() (context.Context, context.CancelFunc) {
+	return signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+}
+func Load() error {
+	err := godotenv.Load()
+	if os.IsNotExist(err) {
+		return nil
+	}
+	return err
+}
+
+type API struct {
+	*bot.Bot
+	Ctx context.Context
+}
+type Handler func(API, *models.Update)
+
+func New(token string, handler Handler, onAuth func()) (*bot.Bot, error) {
+	return bot.New(token, bot.WithSkipGetMe(), bot.WithAllowedUpdates(bot.AllowedUpdates{"message", "edited_message", "callback_query", "message_reaction"}), bot.WithNotAsyncHandlers(), bot.WithWorkers(1),
+		bot.WithHTTPClient(30*time.Second, &http.Client{Timeout: 40 * time.Second}),
+		bot.WithErrorsHandler(func(e error) {
+			if errors.Is(e, bot.ErrorUnauthorized) {
+				onAuth()
+				return
+			}
+			if !errors.Is(e, context.Canceled) {
+				log.Print("Telegram 长轮询异常，稍后重试")
+			}
+		}), bot.WithDefaultHandler(func(ctx context.Context, b *bot.Bot, u *models.Update) {
+			defer func() {
+				if recover() != nil {
+					log.Printf("处理更新 %d 失败，请检查数据库与配置", u.ID)
+				}
+			}()
+			handler(API{b, ctx}, u)
+		}))
+}
+func Poll(ctx context.Context, token string, h Handler, commands []models.BotCommand) int {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	denied := make(chan struct{}, 1)
+	b, err := New(token, h, func() {
+		select {
+		case denied <- struct{}{}:
+		default:
+		}
+		cancel()
+	})
+	if err != nil {
+		return 1
+	}
+	me, err := b.GetMe(ctx)
+	if err != nil {
+		if ctx.Err() != nil {
+			return 0
+		}
+		log.Print("无法连接 Telegram，请检查网络和 Token")
+		if errors.Is(err, bot.ErrorUnauthorized) || errors.Is(err, bot.ErrorNotFound) {
+			return 41
+		}
+		return 1
+	}
+	b.SetMyCommands(ctx, &bot.SetMyCommandsParams{Commands: commands})
+	log.Printf("@%s 已启动", me.Username)
+	b.Start(ctx)
+	select {
+	case <-denied:
+		return 41
+	default:
+		return 0
+	}
+}
+func (a API) Send(id int64, text string, k Keys) int {
+	p := &bot.SendMessageParams{ChatID: id, Text: Clip(text, 3500)}
+	if len(k) > 0 {
+		p.ReplyMarkup = &models.InlineKeyboardMarkup{InlineKeyboard: k}
+	}
+	m, e := a.SendMessage(a.Ctx, p)
+	if e != nil {
+		log.Print("消息发送失败")
+		return 0
+	}
+	return m.ID
+}
+func (a API) Edit(id int64, mid int, text string, k Keys) {
+	p := &bot.EditMessageTextParams{ChatID: id, MessageID: mid, Text: Clip(text, 3500)}
+	if len(k) > 0 {
+		p.ReplyMarkup = &models.InlineKeyboardMarkup{InlineKeyboard: k}
+	}
+	a.EditMessageText(a.Ctx, p)
+}
+func (a API) Ack(q *models.CallbackQuery, s string) {
+	a.AnswerCallbackQuery(a.Ctx, &bot.AnswerCallbackQueryParams{CallbackQueryID: q.ID, Text: Clip(s, 160)})
+}
+func (a API) Delete(id int64, mid int) {
+	a.DeleteMessage(a.Ctx, &bot.DeleteMessageParams{ChatID: id, MessageID: mid})
+}
+func Private(m *models.Message) bool {
+	return m != nil && m.Chat.Type == "private" && m.From != nil && !m.From.IsBot && m.From.ID == m.Chat.ID
+}
+func Valid(q *models.CallbackQuery) bool {
+	m := q.Message.Message
+	return m != nil && m.Chat.Type == "private" && m.Chat.ID == q.From.ID && !q.From.IsBot
+}
+func pick(n int) int {
+	v, e := rand.Int(rand.Reader, big.NewInt(int64(n)))
+	if e != nil {
+		panic(e)
+	}
+	return int(v.Int64())
+}
+
+type Question struct {
+	Kind, Answer, Text string
+	Keys               Keys
+	Until              time.Time
+}
+
+// EmojiChallenge is reserved for separate approval and account flows.
+func EmojiChallenge() Question {
+	options := []string{"🐱", "🐻", "🐼", "🐯", "🐸", "🐶"}
+	i := pick(len(options))
+	q := Question{Kind: "emoji", Until: time.Now().Add(5 * time.Minute), Text: "请找出 " + options[i], Answer: fmt.Sprintf("vf:e:%d", i)}
+	for j, v := range options {
+		if j%3 == 0 {
+			q.Keys = append(q.Keys, []Button{})
+		}
+		q.Keys[j/3] = append(q.Keys[j/3], B(v, fmt.Sprintf("vf:e:%d", j)))
+	}
+	q.Keys = append(q.Keys, []Button{B("换一题", "vf:skip")})
+	return q
+}
