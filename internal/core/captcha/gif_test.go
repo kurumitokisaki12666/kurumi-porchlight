@@ -22,19 +22,50 @@ func TestCodes(t *testing.T) {
 			t.Fatal(answer)
 		}
 		seen := map[string]bool{}
+		prefix, suffix := map[string]int{}, map[string]int{}
+		for _, c := range choices {
+			for n := 1; n <= 3; n++ {
+				prefix[c[:n]]++
+				suffix[c[Length-n:]]++
+			}
+		}
+		for _, c := range choices {
+			for n := 1; n <= 3; n++ {
+				want := ChoiceCount >> n
+				if prefix[c[:n]] != want || suffix[c[Length-n:]] != want {
+					t.Fatal("unbalanced ends", choices)
+				}
+			}
+		}
 		for i, code := range choices {
 			if seen[code] || len(code) != 6 || strings.Trim(code, alphabet) != "" || !strings.ContainsAny(code, digits) || !strings.ContainsAny(code, letters) || !strings.ContainsAny(code, symbols) {
 				t.Fatal(choices)
 			}
 			seen[code] = true
-			for k, other := range choices[:i] {
+			// Reading any three positions must still leave multiple choices.
+			for a := 0; a < Length-2; a++ {
+				for b := a + 1; b < Length-1; b++ {
+					for c := b + 1; c < Length; c++ {
+						matches := 0
+						for _, v := range choices {
+							if code[a] == v[a] && code[b] == v[b] && code[c] == v[c] {
+								matches++
+							}
+						}
+						if matches < 2 {
+							t.Fatal("unique partial match", a, b, c, code)
+						}
+					}
+				}
+			}
+			for _, other := range choices[:i] {
 				diff := 0
 				for j := range code {
 					if code[j] != other[j] {
 						diff++
 					}
 				}
-				if diff < 3 || diff < 4 && (i/3 == k/3 || i-k == 3) {
+				if diff < 2 {
 					t.Fatal(choices)
 				}
 			}

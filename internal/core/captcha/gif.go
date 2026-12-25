@@ -26,7 +26,7 @@ const letters = "AEFHKMPRTY"
 const symbols = "#?*@"
 const alphabet = digits + letters + symbols
 
-func shuffle(b []byte) {
+func shuffle[T any](b []T) {
 	for i := len(b) - 1; i > 0; i-- {
 		j := pick(i + 1)
 		b[i], b[j] = b[j], b[i]
@@ -36,39 +36,43 @@ func shuffle(b []byte) {
 const ChoiceCount = 24
 const Columns = 3
 
-func distance(a, b string) int {
-	n := 0
-	for i := range a {
-		if a[i] != b[i] {
-			n++
+// Give each position two distinct glyphs. Keep similar letter pairs out
+// of the same slot, so matching the whole string stays practical.
+func glyphPairs() [Length][2]byte {
+	var pairs [Length][2]byte
+	for i, group := range [...]string{digits, letters, symbols, alphabet, alphabet, alphabet} {
+		pool := []byte(group)
+		shuffle(pool)
+		for _, other := range pool[1:] {
+			pair := string([]byte{pool[0], other})
+			if pair != "EF" && pair != "FE" && pair != "PR" && pair != "RP" {
+				pairs[i] = [2]byte{pool[0], other}
+				break
+			}
 		}
 	}
-	return n
+	shuffle(pairs[:])
+	return pairs
 }
 
-// Generate the whole grid before picking the answer. Each candidate has
-// its own mix and order of characters. Keep near matches apart.
+// Eight three-bit prefixes each get three distinct suffixes. Flipping
+// exactly two bits preserves parity so no two answers differ by one glyph.
+// Choose the target only after building and shuffling the entire grid.
 func problem() ([ChoiceCount]string, int) {
+	pairs := glyphPairs()
 	var choices [ChoiceCount]string
-	for i := range choices {
-	candidate:
-		for {
+	for prefix := range 8 {
+		for k, flip := range [...]int{0b011, 0b101, 0b110} {
+			suffix := prefix ^ flip
 			var code [Length]byte
-			for j, group := range [...]string{digits, letters, symbols, alphabet, alphabet, alphabet} {
-				code[j] = group[pick(len(group))]
+			for j := range 3 {
+				code[j] = pairs[j][(prefix>>j)&1]
+				code[j+3] = pairs[j+3][(suffix>>j)&1]
 			}
-			shuffle(code[:])
-			text := string(code[:])
-			for j, other := range choices[:i] {
-				d := distance(text, other)
-				if d < 3 || d < 4 && (j/Columns == i/Columns || i-j == Columns) {
-					continue candidate
-				}
-			}
-			choices[i] = text
-			break
+			choices[3*prefix+k] = string(code[:])
 		}
 	}
+	shuffle(choices[:])
 	return choices, pick(len(choices))
 }
 
