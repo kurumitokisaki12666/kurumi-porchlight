@@ -4,6 +4,8 @@ CREATE TABLE IF NOT EXISTS users (
   first_name       TEXT    NOT NULL DEFAULT '',
   verified         INTEGER NOT NULL DEFAULT 0,
   verified_at      INTEGER,
+  verify_fails INTEGER NOT NULL DEFAULT 0,
+  verify_locked_until INTEGER NOT NULL DEFAULT 0,
   trusted          INTEGER NOT NULL DEFAULT 0,
   note             TEXT    NOT NULL DEFAULT '',
   passed_count     INTEGER NOT NULL DEFAULT 0,

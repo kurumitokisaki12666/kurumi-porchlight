@@ -148,8 +148,14 @@ func TestHostJourney(t *testing.T) {
 		if row().Int("verify_fails") != 2 {
 			t.Fatal("one click must submit")
 		}
-		take("sendMessage")
-		getKey()
+		fresh := getKey()
+		if fresh == key {
+			t.Fatal("wrong answer did not rotate challenge")
+		}
+		click(key)
+		if row().Int("verify_fails") != 2 || row().Int("verified_until") != 0 {
+			t.Fatal("old answer affected next challenge")
+		}
 		h.verdict(api, 42, row(), core.KeyPassed, time.Now())
 	}
 	if row().Int("verified_until") <= time.Now().Add(29*24*time.Hour).UnixMilli() || row().Int("verify_fails") != 0 || h.pads[42] != nil {

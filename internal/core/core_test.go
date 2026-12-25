@@ -91,7 +91,11 @@ func message(id int64, text string) *models.Message {
 }
 func (f *fixture) send(id int64, s string) { f.Handle(f.api, &models.Update{Message: message(id, s)}) }
 func (f *fixture) click(id int64, s string) {
-	f.Handle(f.api, &models.Update{CallbackQuery: &models.CallbackQuery{ID: "cb", From: models.User{ID: id}, Data: s, Message: models.MaybeInaccessibleMessage{Message: message(id, "")}}})
+	m := message(id, "")
+	if v := f.visitors[id]; v != nil && v.Appeal != nil && strings.HasPrefix(s, "ap:vf:") {
+		m.ID = v.Appeal.MessageID
+	}
+	f.Handle(f.api, &models.Update{CallbackQuery: &models.CallbackQuery{ID: "cb", From: models.User{ID: id}, Data: s, Message: models.MaybeInaccessibleMessage{Message: m}}})
 }
 func (f *fixture) hit(id int64) {
 	f.Run("INSERT INTO antispam_cache VALUES(?,?,1,?)", id, "lols", time.Now().UnixMilli())

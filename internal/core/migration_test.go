@@ -19,7 +19,7 @@ func TestAddColumnsTwice(t *testing.T) {
 		fields := strings.Fields(line)
 		if len(fields) > 0 {
 			switch fields[0] {
-			case "trusted", "note", "passed_count", "last_away_notice":
+			case "trusted", "verify_fails", "verify_locked_until", "note", "passed_count", "last_away_notice":
 				continue
 			}
 		}
@@ -36,7 +36,7 @@ func TestAddColumnsTwice(t *testing.T) {
 			t.Fatal(e)
 		}
 		u := a.user(33)
-		if u["trusted"] != "0" || u["passed_count"] != "0" || !u.On("cas_bad") || !u.On("cas_checked") || a.One("SELECT count(*) n FROM antispam_cache")["n"] != "0" {
+		if u["verify_fails"] != "0" || u["verify_locked_until"] != "0" || u["trusted"] != "0" || u["passed_count"] != "0" || !u.On("cas_bad") || !u.On("cas_checked") || a.One("SELECT count(*) n FROM antispam_cache")["n"] != "0" {
 			t.Fatal(u)
 		}
 		if i == 0 {

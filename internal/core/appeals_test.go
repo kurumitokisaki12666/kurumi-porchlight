@@ -126,3 +126,58 @@ func TestSilentBanSwitch(t *testing.T) {
 		}
 	}
 }
+
+func TestStandardOnceDoesNotBecomeVerified(t *testing.T) {
+	f := fixtureFor(t)
+	f.hit(42)
+	f.send(42, "申请前")
+	f.click(42, "ap:start")
+	f.click(42, f.visitors[42].Appeal.Question.Answer)
+	f.send(42, "请复核")
+	f.click(100, "ap:ok:42")
+	f.send(42, "/start")
+	if f.Setting(onceKey(42), "") != "1" || f.visitors[42].Question.message != 0 {
+		t.Fatal("start consumed one-time pass")
+	}
+	f.send(42, "放行一次")
+	f.solve(42)
+	f.send(42, "再次发送")
+	if f.user(42).On("verified") || strings.Count(f.all(), "copyMessage 100") != 1 {
+		t.Fatal("one-time exemption left a permanent pass")
+	}
+}
+
+func TestAppealStaleButtons(t *testing.T) {
+	f := fixtureFor(t)
+	f.hit(5)
+	f.send(5, "来信")
+	f.click(5, "ap:start")
+	s := f.visitors[5].Appeal
+	old := s.Question.Answer
+	f.click(5, s.Question.Keys[2][0].CallbackData)
+	current := s.Question.Answer
+	f.click(5, old)
+	if old == current || s.Question.Answer != current || !s.WaitingUntil.IsZero() {
+		t.Fatal("old button affected new question")
+	}
+	f.click(5, current)
+	f.click(5, "ap:start")
+	if f.visitors[5].Appeal != s || s.WaitingUntil.IsZero() || f.user(5).On("verified") {
+		t.Fatal("appeal restarted or granted access")
+	}
+}
+
+func TestApprovalWhileMessagesQueued(t *testing.T) {
+	f := fixtureFor(t)
+	f.Set("antispam_level", "off")
+	f.send(35, "first")
+	f.send(35, "second")
+	f.Run("INSERT INTO appeals(user_id,status,created_at) VALUES(35,'pending',1)")
+	f.click(100, "ap:ok:35")
+	f.Set("antispam_level", "standard")
+	f.hit(35)
+	f.solve(35)
+	if strings.Count(f.all(), "copyMessage 100") != 1 || f.user(35).On("verified") || f.Setting(onceKey(35), "") != "" {
+		t.Fatal("approval covered multiple queued messages")
+	}
+}

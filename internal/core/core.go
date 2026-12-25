@@ -47,11 +47,9 @@ type held struct {
 type session struct {
 	Appeal *appealState
 	Keypad
-	failures    int
-	lockedUntil time.Time
-	Pending     []*models.Message
-	Times       []time.Time
-	Last        time.Time
+	Pending []*models.Message
+	Times   []time.Time
+	Last    time.Time
 }
 type App struct {
 	wordsCache   []string
@@ -67,7 +65,7 @@ type App struct {
 }
 
 func Open(c Config) (*App, error) {
-	db, e := store.Open(c.File, schema, map[string][]string{"users": {"trusted INTEGER NOT NULL DEFAULT 0", "last_away_notice INTEGER NOT NULL DEFAULT 0", "note TEXT NOT NULL DEFAULT ''", "passed_count INTEGER NOT NULL DEFAULT 0"}}, "")
+	db, e := store.Open(c.File, schema, map[string][]string{"users": {"trusted INTEGER NOT NULL DEFAULT 0", "last_away_notice INTEGER NOT NULL DEFAULT 0", "note TEXT NOT NULL DEFAULT ''", "passed_count INTEGER NOT NULL DEFAULT 0", "verify_fails INTEGER NOT NULL DEFAULT 0", "verify_locked_until INTEGER NOT NULL DEFAULT 0"}}, "")
 	if e != nil {
 		return nil, e
 	}
@@ -202,7 +200,7 @@ func (a *App) Handle(api tg.API, u *models.Update) {
 	}
 	s.Last = now
 	if !user.On("verified") && !user.On("trusted") {
-		if now.Before(s.lockedUntil) {
+		if user.Int("verify_locked_until") > now.UnixMilli() {
 			return
 		}
 		if s.Question.message != 0 && captcha.LooksLikeAnswer(m.Text) {
@@ -230,10 +228,14 @@ func (a *App) Handle(api tg.API, u *models.Update) {
 		return
 	}
 	if !user.On("verified") && !user.On("trusted") {
+		if start && once && len(s.Pending) == 0 {
+			api.Send(id, "请直接发送要放行的那条消息，再完成验证。", nil)
+			return
+		}
 		if !start {
 			if len(s.Pending) >= 10 || (once && len(s.Pending) > 0) {
 				if now.After(s.Question.until) {
-					a.ask(api, id, s)
+					s.Issue(api, id)
 				}
 				api.Send(id, "这条消息未暂存，请完成验证后重新发送。", nil)
 				return
@@ -241,7 +243,7 @@ func (a *App) Handle(api tg.API, u *models.Update) {
 			s.Pending = append(s.Pending, m)
 		}
 		if start || now.After(s.Question.until) {
-			a.ask(api, id, s)
+			s.Issue(api, id)
 		} else {
 			api.Send(id, "请先完成上方验证。", nil)
 		}
@@ -302,8 +304,20 @@ func (a *App) finishVerification(api tg.API, id int64, s *session) {
 		}
 		return
 	}
-	a.Run("UPDATE users SET verified=1,verified_at=? WHERE id=?", time.Now().UnixMilli(), id)
-	api.Send(id, "验证通过！"+a.welcome(), nil)
+	// Standard mode skips verified users. A one-message exception must
+	// never grant that durable status, including when the queue is empty.
+	if once {
+		// Approval may arrive after more than one message was queued.
+		if len(msgs) > 1 {
+			msgs = msgs[:1]
+			api.Send(id, "验证通过，仅放行第一条消息，其余消息请重新发送。", nil)
+		} else {
+			api.Send(id, "验证通过，本次放行仅适用于这一条消息。", nil)
+		}
+	} else {
+		a.Run("UPDATE users SET verified=1,verified_at=? WHERE id=?", time.Now().UnixMilli(), id)
+		api.Send(id, "验证通过！"+a.welcome(), nil)
+	}
 	for _, m := range msgs {
 		a.forward(api, m, false)
 	}

@@ -1,6 +1,7 @@
 package core
 
 import (
+	"crypto/rand"
 	"fmt"
 	"github.com/go-telegram/bot/models"
 	"porchlight/internal/antispam"
@@ -13,6 +14,7 @@ import (
 
 type appealState struct {
 	Question     tg.Question
+	MessageID    int
 	Platforms    string
 	WaitingUntil time.Time
 }
@@ -37,10 +39,11 @@ func (a *App) offerAppeal(api tg.API, id int64) {
 // A separate callback namespace prevents an appeal answer from verifying a visitor.
 func appealQuestion() tg.Question {
 	q := tg.EmojiChallenge()
-	q.Answer = "ap:" + q.Answer
+	prefix := "ap:vf:" + rand.Text()[:16] + ":"
+	q.Answer = prefix + q.Answer
 	for _, row := range q.Keys {
 		for i := range row {
-			row[i].CallbackData = "ap:" + row[i].CallbackData
+			row[i].CallbackData = prefix + row[i].CallbackData
 		}
 	}
 	return q
@@ -60,6 +63,10 @@ func (a *App) appealCallback(api tg.API, q *models.CallbackQuery) {
 		return
 	}
 	if q.Data == "ap:start" {
+		if s := a.visitors[id]; s != nil && s.Appeal != nil && time.Now().Before(s.Appeal.WaitingUntil) {
+			api.Ack(q, "请直接发送申诉文字")
+			return
+		}
 		if a.Setting(noticeKey(id), "") == "" {
 			api.Ack(q, "没有可申诉的拦截")
 			return
@@ -70,9 +77,11 @@ func (a *App) appealCallback(api tg.API, q *models.CallbackQuery) {
 			return
 		}
 		s := &session{Last: time.Now(), Appeal: &appealState{Question: appealQuestion(), Platforms: strings.ReplaceAll(strings.TrimPrefix(reason, "反广告库命中: "), "、", ", ")}}
-		a.visitors[id] = s
 		api.Ack(q, "")
-		api.Send(id, "申诉验证 · "+s.Appeal.Question.Text, s.Appeal.Question.Keys)
+		s.Appeal.MessageID = api.Send(id, "申诉验证 · "+s.Appeal.Question.Text, s.Appeal.Question.Keys)
+		if s.Appeal.MessageID > 0 {
+			a.visitors[id] = s
+		}
 		return
 	}
 	s := a.visitors[id]
@@ -81,6 +90,18 @@ func (a *App) appealCallback(api tg.API, q *models.CallbackQuery) {
 		return
 	}
 	state := s.Appeal
+	current := false
+	for _, row := range state.Question.Keys {
+		for _, b := range row {
+			if b.CallbackData == q.Data {
+				current = true
+			}
+		}
+	}
+	if !current || q.Message.Message.ID != state.MessageID {
+		api.Ack(q, "请使用最新申诉题")
+		return
+	}
 	if time.Now().After(state.Question.Until) || q.Data != state.Question.Answer {
 		state.Question = appealQuestion()
 		api.Ack(q, "已换题")

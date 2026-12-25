@@ -78,19 +78,13 @@ func (h *Host) gate(api tg.API, id int64, u store.Row, text, action string, cb *
 func (h *Host) verdict(api tg.API, id int64, u store.Row, result core.KeyResult, now time.Time) {
 	switch result {
 	case core.KeyFailed:
-		n := u.Int("verify_fails") + 1
-		var lock int64
-		if n >= 5 {
-			lock = now.Add(10 * time.Minute).UnixMilli()
-			n = 0
-		}
+		n, lock := core.FailedAttempt(u.Int("verify_fails"), now)
 		h.Run("UPDATE users SET verify_fails=?,verify_locked_until=? WHERE user_id=?", n, lock, id)
 		if lock > 0 {
 			delete(h.pads, id)
 			api.Send(id, "🕰 先让时钟歇一歇吧。十分钟后，发送 /reverify 再试。", nil)
 		} else {
-			api.Send(id, fmt.Sprintf("啊啦，指针差了一点。再看一遍吧。（%d/5）", n), nil)
-			h.issue(api, id)
+			h.pads[id].Retry(api, id)
 		}
 	case core.KeyPassed:
 		delete(h.pads, id)

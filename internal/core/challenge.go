@@ -17,7 +17,7 @@ type imageChallenge struct {
 	prefix          string
 	choices         [captcha.ChoiceCount]string
 	answer, message int
-	until           time.Time
+	ready, until    time.Time
 }
 
 func (q imageChallenge) keyboard() *models.InlineKeyboardMarkup {
@@ -45,12 +45,6 @@ func (s *Keypad) Expired(now time.Time) bool {
 	return !s.Active(now) && (len(s.Challenges) == 0 || now.Sub(s.Challenges[len(s.Challenges)-1]) >= 10*time.Second)
 }
 
-func (a *App) ask(api tg.API, id int64, s *session) {
-	if !time.Now().Before(s.lockedUntil) {
-		s.Issue(api, id)
-	}
-}
-
 func (s *Keypad) Issue(api tg.API, id int64) bool {
 	now := time.Now()
 	for len(s.Challenges) > 0 && now.Sub(s.Challenges[0]) >= 10*time.Second {
@@ -61,6 +55,16 @@ func (s *Keypad) Issue(api tg.API, id int64) bool {
 		return false
 	}
 	s.Challenges = append(s.Challenges, now)
+	return s.replaceImage(api, id)
+}
+
+// Retry is reserved for a failed submission already charged to the durable
+// five-attempt budget. Manual refreshes must not starve automatic replacement.
+func (s *Keypad) Retry(api tg.API, id int64) {
+	s.replaceImage(api, id)
+}
+
+func (s *Keypad) replaceImage(api tg.API, id int64) bool {
 	q := imageChallenge{prefix: "vf:" + rand.Text()[:16] + ":"}
 	data, choices, answer, err := captcha.New()
 	q.choices = choices
@@ -72,12 +76,22 @@ func (s *Keypad) Issue(api tg.API, id int64) bool {
 		api.Send(id, "验证图发送失败，请稍后发送 /start 重试。", nil)
 		return false
 	}
+	issued := time.Now()
 	if old := s.Question.message; old != 0 && old != sent.ID {
 		api.Delete(id, old)
 	}
-	q.answer, q.message, q.until = answer, sent.ID, time.Now().Add(5*time.Minute)
+	q.answer, q.message = answer, sent.ID
+	q.ready, q.until = issued.Add(600*time.Millisecond), issued.Add(5*time.Minute)
 	s.Question = q
 	return true
+}
+
+// FailedAttempt returns the persistent counter and the next allowed time.
+func FailedAttempt(previous int64, now time.Time) (int64, int64) {
+	if previous >= 4 {
+		return 0, now.Add(10 * time.Minute).UnixMilli()
+	}
+	return previous + 1, 0
 }
 
 type KeyResult int
@@ -100,7 +114,8 @@ func (s *Keypad) Press(api tg.API, cb *models.CallbackQuery) KeyResult {
 	q := &s.Question
 
 	op := strings.TrimPrefix(cb.Data, q.prefix)
-	if time.Now().After(q.until) || op == "new" {
+	now := time.Now()
+	if !now.Before(q.until) || op == "new" {
 		api.Ack(cb, "")
 		s.Issue(api, id)
 		return KeyPending
@@ -112,9 +127,19 @@ func (s *Keypad) Press(api tg.API, cb *models.CallbackQuery) KeyResult {
 	// Consume the entire challenge before any further requests. Never report partial correctness.
 	done := *q
 	*q = imageChallenge{}
-	api.Ack(cb, "")
+	// Consume even an instant correct click. A replay must never get a
+	// second chance once the minimum display interval has passed.
+	fast := now.Before(done.ready)
+	wrong := fast || op != strconv.Itoa(done.answer)
+	if fast {
+		api.Ack(cb, "操作太快，请看清动图再选")
+	} else if wrong {
+		api.Ack(cb, "字符不符")
+	} else {
+		api.Ack(cb, "")
+	}
 	api.Delete(id, done.message)
-	if op != strconv.Itoa(done.answer) {
+	if wrong {
 		return KeyFailed
 	}
 	return KeyPassed
@@ -124,24 +149,22 @@ func (a *App) verify(api tg.API, cb *models.CallbackQuery) {
 	id := cb.From.ID
 	s := a.visitors[id]
 	u := a.user(id)
-	if s == nil || u == nil || u.On("banned") || u.On("verified") || u.On("trusted") || time.Now().Before(s.lockedUntil) {
+	if s == nil || u == nil || u.On("banned") || u.On("verified") || u.On("trusted") || u.Int("verify_locked_until") > time.Now().UnixMilli() {
 		api.Ack(cb, "验证已结束")
 		return
 	}
 	s.Last = time.Now()
 	switch s.Press(api, cb) {
 	case KeyFailed:
-		s.failures++
-		if s.failures >= 5 {
-			s.lockedUntil = time.Now().Add(10 * time.Minute)
-			s.failures = 0
+		n, lock := FailedAttempt(u.Int("verify_fails"), time.Now())
+		a.Run("UPDATE users SET verify_fails=?,verify_locked_until=? WHERE id=?", n, lock, id)
+		if lock > 0 {
 			api.Send(id, "连续验证失败，请 10 分钟后发送 /start 重试。", nil)
 			return
 		}
-		api.Send(id, "字符不符，请再试一次。", nil)
-		a.ask(api, id, s)
+		s.Retry(api, id)
 	case KeyPassed:
-		s.failures = 0
+		a.Run("UPDATE users SET verify_fails=0,verify_locked_until=0 WHERE id=?", id)
 		a.finishVerification(api, id, s)
 	}
 }
