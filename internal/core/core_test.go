@@ -213,3 +213,15 @@ func TestFilters(t *testing.T) {
 		t.Fatal("admin commands")
 	}
 }
+
+func TestOwnerWelcomeSeparateFromSettings(t *testing.T) {
+	f := fixtureFor(t)
+	f.send(100, "/start")
+	if !strings.Contains(f.all(), "私聊信箱") || strings.Contains(f.all(), "set:spam") {
+		t.Fatal(f.all())
+	}
+	f.click(100, "cmd:menu")
+	if !strings.Contains(f.all(), "set:spam") {
+		t.Fatal(f.all())
+	}
+}

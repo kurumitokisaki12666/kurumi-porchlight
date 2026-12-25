@@ -45,11 +45,10 @@ type held struct {
 	editTarget int
 }
 type session struct {
-	Appeal      *appealState
-	Question    imageChallenge
+	Appeal *appealState
+	Keypad
 	failures    int
 	lockedUntil time.Time
-	Challenges  []time.Time
 	Pending     []*models.Message
 	Times       []time.Time
 	Last        time.Time

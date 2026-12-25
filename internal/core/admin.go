@@ -57,7 +57,10 @@ func (a *App) admin(api tg.API, m *models.Message) {
 	}
 	cmd, arg := split(text)
 	switch cmd {
-	case "/start", "/menu", "⚙️", "/settings":
+	case "/start":
+		api.Send(a.Owner, "📬 私聊信箱已就绪\n\n把这个机器人的链接发给访客。收到来信后，直接回复消息或名片就能回信。\n\n用 /menu 调整过滤、观察期和离开提示。", tg.Keys{{tg.B("⚙️ 主人面板", "cmd:menu"), tg.B("📖 使用帮助", "cmd:help")}})
+		return
+	case "/menu", "⚙️", "/settings":
 		a.settings(api, 0)
 		return
 	case "/appeals":

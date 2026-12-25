@@ -5,12 +5,12 @@ import (
 	"crypto/cipher"
 	"crypto/rand"
 	"fmt"
-	"github.com/go-telegram/bot"
 	"github.com/go-telegram/bot/models"
 	"log"
 	"os"
 	"path/filepath"
 	"porchlight/internal/antispam"
+	"porchlight/internal/core"
 	"porchlight/internal/store"
 	"porchlight/internal/supervisor"
 	"porchlight/internal/tg"
@@ -25,6 +25,7 @@ type removal struct {
 }
 
 type Host struct {
+	pads        map[int64]*core.Keypad
 	removals    map[int64]removal
 	nextCleanup time.Time
 	*store.DB
@@ -85,13 +86,13 @@ func Run(ctx context.Context) int {
 		db.Exec("UPDATE tenants SET status='error' WHERE owner_id=?", id)
 		short, done := context.WithTimeout(ctx, 5*time.Second)
 		defer done()
-		tg.API{Bot: b, Ctx: short}.Send(id, msg, nil)
+		tg.API{Bot: b, Ctx: short}.Send(id, "🕰 刻刻帝的指针停下了……\n"+msg, tg.Keys{{tg.B("🌑 查看我的分身", "home")}})
 	}})
 	defer h.sup.Close()
 	for _, r := range h.Rows("SELECT * FROM tenants WHERE status='running' AND NOT EXISTS (SELECT 1 FROM users WHERE user_id=owner_id AND banned=1)") {
 		h.start(r)
 	}
-	b.SetMyCommands(ctx, &bot.SetMyCommandsParams{Commands: []models.BotCommand{{Command: "start", Description: "召唤分身"}, {Command: "menu", Description: "我的分身"}, {Command: "help", Description: "帮助"}, {Command: "reverify", Description: "重新验证"}}})
+	registerCommands(ctx, b, h.admin)
 	log.Printf("狂三本体 @%s 已苏醒，上限 %d", me.Username, h.max)
 	b.Start(ctx)
 	return 0
@@ -120,53 +121,43 @@ func (h *Host) stop(id int64, remove bool) bool {
 	}
 	return true
 }
-func (h *Host) menu(api tg.API, id int64) {
-	r := h.tenant(id)
-	if r == nil {
-		api.Send(id, "🕰 狂三的刻刻帝 · 每人可绑定一个自己的 Bot。", tg.Keys{{tg.B("召唤我的分身", "bind")}})
-		return
-	}
-	toggle := tg.B("唤醒", "wake")
-	if r["status"] == "running" {
-		toggle = tg.B("休息", "sleep")
-	}
-	api.Send(id, "🕰 分身 No."+r["clone_no"]+" @"+r["bot_username"]+" · "+r["status"], tg.Keys{{toggle, tg.B("更换 Token", "replace")}, {tg.B("删除分身", "delete"), tg.B("刷新", "home")}})
-}
-func (h *Host) challenge(api tg.API, id int64) {
-	c := tg.EmojiChallenge()
-	h.Run("INSERT OR REPLACE INTO challenges(user_id,answer,kind,expires_at) VALUES(?,?,?,?)", id, c.Answer[5:], c.Kind, c.Until.UnixMilli())
-	api.Send(id, "🕰 本体验证 · "+c.Text, c.Keys)
-}
 func (h *Host) adminCmd(api tg.API, text string) bool {
 	cmd, arg, _ := strings.Cut(text, " ")
 	id := tg.ID(strings.TrimSpace(arg))
 	switch cmd {
 	case "/admin":
 		rs := h.Rows("SELECT * FROM tenants ORDER BY clone_no")
-		s := fmt.Sprintf("分身 %d/%d", len(rs), h.max)
+		s := fmt.Sprintf("🕰 刻刻帝概览\n%s\n契约者 %d 人 · 分身 %d/%d", divider, h.One("SELECT count(*) n FROM users").Int("n"), len(rs), h.max)
+		if len(rs) == 0 {
+			s += "\n影子之中暂无分身。"
+		}
 		for _, r := range rs {
-			s += "\nNo." + r["clone_no"] + " @" + r["bot_username"] + " 主人 " + r["owner_id"] + " " + r["status"]
+			s += "\nNo." + r["clone_no"] + " @" + r["bot_username"] + " 主人 " + r["owner_id"] + " " + state(r)
 			if len(s) > 3000 {
 				api.Send(h.admin, s, nil)
 				s = ""
 			}
 		}
-		if s != "" {
-			api.Send(h.admin, s, nil)
-		}
+		api.Send(h.admin, s+"\n\n/ban 用户ID · /unban 用户ID\n/deltenant 用户ID · /reverify 重新验证自己", nil)
 	case "/ban", "/unban", "/deltenant":
 		if id <= 0 || cmd == "/ban" && id == h.admin {
 			api.Send(h.admin, "请检查用户 ID", nil)
 			return true
 		}
+		if cmd == "/deltenant" && h.tenant(id) == nil {
+			api.Send(h.admin, "影子中没有这位用户的分身。", nil)
+			return true
+		}
 		if cmd != "/deltenant" {
 			h.Run("INSERT INTO users(user_id,created_at,banned) VALUES(?,?,?) ON CONFLICT(user_id) DO UPDATE SET banned=excluded.banned,verify_fails=0,verify_locked_until=0", id, time.Now().UnixMilli(), cmd == "/ban")
 		}
+		delete(h.pads, id)
 		if cmd != "/unban" && !h.stop(id, cmd == "/deltenant") {
 			api.Send(h.admin, "删除失败，请检查数据目录。", nil)
 			return true
 		}
-		api.Send(h.admin, "操作已完成", nil)
+		notice := map[string]string{"/ban": "已封禁，分身已回到影子里休息。", "/unban": "已解封，可以自行唤醒分身。", "/deltenant": "分身已消散，名额已释放。"}
+		api.Send(h.admin, fmt.Sprintf("🕰 %d · %s", id, notice[cmd]), nil)
 	default:
 		return false
 	}
@@ -184,11 +175,15 @@ func (h *Host) handle(api tg.API, u *models.Update) {
 	}
 	var id int64
 	var text, action, name string
+	var mid int
 	if q := u.CallbackQuery; q != nil {
 		if !tg.Valid(q) {
 			return
 		}
-		api.Ack(q, "")
+		if !strings.HasPrefix(q.Data, "vf:") {
+			api.Ack(q, "")
+		}
+		mid = q.Message.Message.ID
 		id = q.From.ID
 		name = q.From.Username
 		action = q.Data
@@ -208,6 +203,11 @@ func (h *Host) handle(api tg.API, u *models.Update) {
 	now := time.Now()
 	if !now.Before(h.nextCleanup) {
 		h.nextCleanup = now.Add(time.Minute)
+		for k, p := range h.pads {
+			if p.Expired(now) {
+				delete(h.pads, k)
+			}
+		}
 		for k, v := range h.removals {
 			if !now.Before(v.until) {
 				delete(h.removals, k)
@@ -231,83 +231,76 @@ func (h *Host) handle(api tg.API, u *models.Update) {
 	h.Run("INSERT INTO users(user_id,username,created_at) VALUES(?,?,?) ON CONFLICT(user_id) DO UPDATE SET username=excluded.username", id, name, now.UnixMilli())
 	r := h.One("SELECT * FROM users WHERE user_id=?", id)
 	if r.On("banned") {
+		if strings.HasPrefix(action, "vf:") {
+			api.Ack(u.CallbackQuery, "已被封禁")
+		} else {
+			api.Send(id, "影子暂时不会回应你。账号已被封禁，如有疑问请联系站长。", nil)
+		}
 		return
 	}
-	if text == "/reverify" {
-		h.Run("UPDATE users SET verified_until=0 WHERE user_id=?", id)
-		r["verified_until"] = "0"
-	}
-	if r.Int("verify_locked_until") > now.UnixMilli() {
-		api.Send(id, "验证已锁定，请稍后重试。", nil)
-		return
-	}
-	if r.Int("verified_until") <= now.UnixMilli() {
-		ch := h.One("SELECT * FROM challenges WHERE user_id=? AND expires_at>?", id, now.UnixMilli())
-		if ch == nil || !strings.HasPrefix(action, "vf:") || action == "vf:skip" {
-			h.challenge(api, id)
-			return
-		}
-		prefix := map[string]string{"math": "vf:m:", "emoji": "vf:e:"}[ch["kind"]]
-		if prefix == "" || action != prefix+ch["answer"] {
-			n := r.Int("verify_fails") + 1
-			var lock int64
-			if n >= 5 {
-				lock = now.Add(10 * time.Minute).UnixMilli()
-				n = 0
-			}
-			h.Run("UPDATE users SET verify_fails=?,verify_locked_until=? WHERE user_id=?", n, lock, id)
-			if lock > 0 {
-				api.Send(id, "请 10 分钟后重试。", nil)
-			} else {
-				h.challenge(api, id)
-			}
-			return
-		}
-		h.Run("DELETE FROM challenges WHERE user_id=?", id)
-		h.Run("UPDATE users SET verified_until=?,verify_fails=0,verify_locked_until=0 WHERE user_id=?", now.Add(30*24*time.Hour).UnixMilli(), id)
-		h.menu(api, id)
+	if !h.gate(api, id, r, text, action, u.CallbackQuery, mid, now) {
 		return
 	}
 	tenant := h.tenant(id)
-	if text == "/help" {
-		api.Send(id, "向 @BotFather 创建 Bot，仅在信任站长时私聊发送 Token。发送 /menu 管理分身。", nil)
-		return
+	if h.replace == nil {
+		h.replace = make(map[int64]time.Time)
 	}
+	if h.attempts == nil {
+		h.attempts = make(map[int64][]time.Time)
+	}
+	if text == "/menu" || action != "" {
+		delete(h.replace, id)
+	}
+	banner := ""
 	switch action {
 	case "bind", "replace":
-		if action == "replace" && tenant != nil {
+		if action == "bind" && tenant != nil {
+			banner = "啊啦，你已经有一位分身了。"
+			break
+		}
+		if action == "replace" && tenant == nil {
+			banner = "先召唤一位分身，再来换钥匙吧。"
+			break
+		}
+		if bindingView(tenant).show(api, id, mid) {
 			h.replace[id] = now.Add(5 * time.Minute)
 		}
-		api.Send(id, "请发送 @BotFather 提供的完整 Token。仅在信任站长时绑定。", tg.Keys{{tg.B("取消", "home")}})
 		return
-	case "home":
-		delete(h.replace, id)
+	case "keep":
+		banner = "呵呵，舍不得了呢。她还在，什么都没删。"
 	case "sleep":
-		h.stop(id, false)
-	case "wake":
 		if tenant != nil {
+			h.stop(id, false)
+			banner = "月色正好。她已经回到影子里休息，来信记录和设置都替你留着。"
+		}
+	case "wake":
+		if tenant != nil && tenant["status"] != "running" {
 			h.start(tenant)
+			if h.tenant(id)["status"] == "running" {
+				banner = "听见了吗？指针又开始走了。请稍等片刻，再打开分身。"
+			} else {
+				banner = "她没能醒来。请检查钥匙，或联系站长。"
+			}
 		}
 	case "delete":
 		if tenant != nil {
-			if h.removals == nil {
-				h.removals = make(map[int64]removal)
-			}
 			confirm := removal{action: "remove:" + rand.Text(), created: tenant["created_at"], bot: tenant["bot_id"], until: now.Add(5 * time.Minute)}
-			if api.Send(id, "永久删除 @"+tenant["bot_username"]+" 的全部分身数据？五分钟内有效。", tg.Keys{{tg.B("确认删除", confirm.action), tg.B("取消", "home")}}) > 0 {
+			if deleteView(tenant, confirm.action).show(api, id, mid) {
+				if h.removals == nil {
+					h.removals = make(map[int64]removal)
+				}
 				h.removals[id] = confirm
 			}
+			return
 		}
-		return
 	default:
 		if strings.HasPrefix(action, "remove:") {
 			if tenant == nil || pending.action != action || !now.Before(pending.until) || pending.created != tenant["created_at"] || pending.bot != tenant["bot_id"] {
-				api.Send(id, "确认已失效，请重新操作。", nil)
-				return
-			}
-			if !h.stop(id, true) {
-				api.Send(id, "删除失败", nil)
-				return
+				banner = "这次确认已经失效，分身数据没有改变。"
+			} else if !h.stop(id, true) {
+				banner = "消散未完成，请联系站长检查数据目录。"
+			} else {
+				banner = "🌑 No." + tenant["clone_no"] + " 已消散，记录和设置已清除。想再见她时，随时来找我。"
 			}
 		}
 	}
@@ -315,7 +308,7 @@ func (h *Host) handle(api tg.API, u *models.Update) {
 		replace := now.Before(h.replace[id])
 		delete(h.replace, id)
 		if tenant != nil && !replace {
-			h.menu(api, id)
+			h.menuView(id, "我没有动原来的钥匙。请先点「更换 Token」，再发送新 Token。").show(api, id, mid)
 			return
 		}
 		arr := h.attempts[id]
@@ -335,14 +328,25 @@ func (h *Host) handle(api tg.API, u *models.Update) {
 		defer cancel()
 		me, e := b.GetMe(ctx)
 		if e != nil || !me.IsBot {
-			api.Send(id, "无法验证 Token，请检查后重试。", nil)
+			h.menuView(id, "这把钥匙没能打开门。请向 @BotFather 核对 Token 后再试。").show(api, id, mid)
 			return
 		}
 		if h.bind(id, me.ID, me.Username, token, replace) != nil {
-			api.Send(id, "绑定失败，请确认名额、验证状态以及 Bot 是否已被绑定。", nil)
+			h.menuView(id, "召唤未完成。请确认还有名额、验证有效，且机器人尚未被绑定。").show(api, id, mid)
 			return
 		}
 		h.start(h.tenant(id))
+		if h.tenant(id)["status"] == "running" {
+			banner = "🕰 召唤成功。她睁开眼睛了。先去对她说声 /start，再把入口交给访客。好好使唤她吧。"
+			if replace && tenant != nil {
+				banner = "🔑 钥匙换好了。编号和记录都还在，去看看她吧。"
+			}
+		} else {
+			banner = "契约已保存，但分身没能醒来。请联系站长。"
+		}
+	} else if now.Before(h.replace[id]) {
+		api.Send(id, "没有找到完整的 Token。请从 @BotFather 复制整串发来。", tg.Keys{{tg.B("取消", "home")}})
+		return
 	}
-	h.menu(api, id)
+	h.menuView(id, banner).show(api, id, mid)
 }

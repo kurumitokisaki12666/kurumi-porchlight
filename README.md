@@ -4,7 +4,7 @@
 
 | 版本 | 适用场景 | Bot 数量 | 狂三主题 | Linux amd64 | 使用说明 |
 |---|---|---|---|---|---|
-| tg-porchlight | 个人收信和回信 | 1 | 无 | [下载](https://github.com/kurumitokisaki12666/kurumi-porchlight/releases/latest/download/tg-porchlight-v3.0.4-linux-amd64.tar.gz) | [单人版教程](docs/single-guide.md) |
-| kurumi-porchlight | 站长为多位用户运行 Bot | 1 个本体，每位用户另建 1 个 | 仅本体 | [下载](https://github.com/kurumitokisaki12666/kurumi-porchlight/releases/latest/download/kurumi-porchlight-v3.0.4-linux-amd64.tar.gz) | [平台版教程](docs/platform-guide.md) |
+| tg-porchlight | 个人收信和回信 | 1 | 无 | [下载](https://github.com/kurumitokisaki12666/kurumi-porchlight/releases/latest/download/tg-porchlight-v3.0.5-linux-amd64.tar.gz) | [单人版教程](docs/single-guide.md) |
+| kurumi-porchlight | 站长为多位用户运行 Bot | 1 个本体，每位用户另建 1 个 | 仅本体 | [下载](https://github.com/kurumitokisaki12666/kurumi-porchlight/releases/latest/download/kurumi-porchlight-v3.0.5-linux-amd64.tar.gz) | [平台版教程](docs/platform-guide.md) |
 
 [其他系统和校验和](https://github.com/kurumitokisaki12666/kurumi-porchlight/releases/latest) · [更新记录](CHANGELOG.md) · [GPL-3.0-only](LICENSE)

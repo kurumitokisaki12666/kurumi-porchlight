@@ -33,17 +33,33 @@ func (q imageChallenge) keyboard() *models.InlineKeyboardMarkup {
 	return &models.InlineKeyboardMarkup{InlineKeyboard: rows}
 }
 
+// Keypad is one private chat's short-lived challenge. The caller owns the
+// verification policy, including durable limits and post-verification actions.
+type Keypad struct {
+	Question   imageChallenge
+	Challenges []time.Time
+}
+
+func (s *Keypad) Active(now time.Time) bool { return now.Before(s.Question.until) }
+
+func (s *Keypad) Expired(now time.Time) bool {
+	return !s.Active(now) && (len(s.Challenges) == 0 || now.Sub(s.Challenges[len(s.Challenges)-1]) >= 10*time.Second)
+}
+
 func (a *App) ask(api tg.API, id int64, s *session) {
-	now := time.Now()
-	if now.Before(s.lockedUntil) {
-		return
+	if !time.Now().Before(s.lockedUntil) {
+		s.Issue(api, id)
 	}
+}
+
+func (s *Keypad) Issue(api tg.API, id int64) bool {
+	now := time.Now()
 	for len(s.Challenges) > 0 && now.Sub(s.Challenges[0]) >= 10*time.Second {
 		s.Challenges = s.Challenges[1:]
 	}
 	if len(s.Challenges) >= 5 {
 		api.Send(id, "换图过于频繁，请稍后发送 /start。", nil)
-		return
+		return false
 	}
 	s.Challenges = append(s.Challenges, now)
 	q := imageChallenge{prefix: "vf:" + rand.Text()[:16] + ":"}
@@ -55,34 +71,40 @@ func (a *App) ask(api tg.API, id int64, s *session) {
 	}
 	if err != nil || sent == nil || sent.ID <= 0 {
 		api.Send(id, "验证图发送失败，请稍后发送 /start 重试。", nil)
-		return
+		return false
 	}
 	if old := s.Question.message; old != 0 && old != sent.ID {
 		api.Delete(id, old)
 	}
 	q.answer, q.message, q.until = code, sent.ID, time.Now().Add(5*time.Minute)
 	s.Question = q
+	return true
 }
 
-func (a *App) verify(api tg.API, cb *models.CallbackQuery) {
+type KeyResult int
+
+const (
+	KeyPending KeyResult = iota
+	KeyPassed
+	KeyFailed
+)
+
+func (s *Keypad) Press(api tg.API, cb *models.CallbackQuery) KeyResult {
+	if !tg.Valid(cb) {
+		return KeyPending
+	}
 	id := cb.From.ID
-	s := a.visitors[id]
 	if s == nil || s.Question.message == 0 || s.Question.message != cb.Message.Message.ID || !strings.HasPrefix(cb.Data, s.Question.prefix) {
 		api.Ack(cb, "请使用最新验证图")
-		return
-	}
-	u := a.user(id)
-	if u == nil || u.On("banned") || u.On("verified") || u.On("trusted") {
-		api.Ack(cb, "验证已结束")
-		return
+		return KeyPending
 	}
 	q := &s.Question
-	s.Last = time.Now()
+
 	op := strings.TrimPrefix(cb.Data, q.prefix)
-	if s.Last.After(q.until) || op == "new" {
+	if time.Now().After(q.until) || op == "new" {
 		api.Ack(cb, "")
-		a.ask(api, id, s)
-		return
+		s.Issue(api, id)
+		return KeyPending
 	}
 	switch {
 	case op == "back" && len(q.input) > 0:
@@ -91,33 +113,46 @@ func (a *App) verify(api tg.API, cb *models.CallbackQuery) {
 		q.input += op
 	default:
 		api.Ack(cb, "从左到右点选图中字符")
-		return
+		return KeyPending
 	}
 	if len(q.input) < captcha.Length {
 		api.Ack(cb, "")
 		api.EditMessageReplyMarkup(api.Ctx, &bot.EditMessageReplyMarkupParams{ChatID: id, MessageID: q.message, ReplyMarkup: q.keyboard()})
-		return
+		return KeyPending
 	}
 	// Consume the entire challenge before any further requests. Never report partial correctness.
 	done := *q
 	*q = imageChallenge{}
+	api.Ack(cb, "")
+	api.Delete(id, done.message)
 	if done.input != done.answer {
+		return KeyFailed
+	}
+	return KeyPassed
+}
+
+func (a *App) verify(api tg.API, cb *models.CallbackQuery) {
+	id := cb.From.ID
+	s := a.visitors[id]
+	u := a.user(id)
+	if s == nil || u == nil || u.On("banned") || u.On("verified") || u.On("trusted") || time.Now().Before(s.lockedUntil) {
+		api.Ack(cb, "验证已结束")
+		return
+	}
+	s.Last = time.Now()
+	switch s.Press(api, cb) {
+	case KeyFailed:
 		s.failures++
 		if s.failures >= 5 {
 			s.lockedUntil = time.Now().Add(10 * time.Minute)
 			s.failures = 0
-			api.Ack(cb, "验证暂停")
 			api.Send(id, "连续验证失败，请 10 分钟后发送 /start 重试。", nil)
-			api.Delete(id, done.message)
 			return
 		}
-		api.Ack(cb, "字符不符，请重试")
-		api.Delete(id, done.message)
+		api.Send(id, "字符不符，请再试一次。", nil)
 		a.ask(api, id, s)
-		return
+	case KeyPassed:
+		s.failures = 0
+		a.finishVerification(api, id, s)
 	}
-	s.failures = 0
-	api.Ack(cb, "")
-	api.Delete(id, done.message)
-	a.finishVerification(api, id, s)
 }
