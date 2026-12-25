@@ -80,7 +80,7 @@ func (a *App) admin(api tg.API, m *models.Message) {
 		return
 	case "/stats":
 		x := a.One("SELECT count(*) n,sum(verified) v,sum(trusted) t,sum(banned) b FROM users")
-		send(fmt.Sprintf("访客 %s · 已验证 %d · 信任 %d · 封禁 %d\n消息 %d · 今日活跃 %d", x["n"], x.Int("v"), x.Int("t"), x.Int("b"), a.One("SELECT count(*) n FROM messages WHERE direction!='card'").Int("n"), a.One("SELECT count(distinct user_id) n FROM messages WHERE created_at>=? AND direction!='card'", time.Now().Truncate(24*time.Hour).UnixMilli()).Int("n")))
+		send(fmt.Sprintf("访客 %s · 已验证 %d · 信任 %d · 封禁 %d\n消息 %d · 今日活跃 %d", x["n"], x.Int("v"), x.Int("t"), x.Int("b"), a.One("SELECT count(*) n FROM messages WHERE direction!='card'").Int("n"), a.One("SELECT count(distinct user_id) n FROM messages WHERE created_at>=? AND direction!='card'", localDayStart(time.Now()).UnixMilli()).Int("n")))
 		return
 	case "/backup":
 		if a.backup(api) != nil {
@@ -177,6 +177,11 @@ func (a *App) admin(api tg.API, m *models.Message) {
 			}
 		}
 		send("请回复可撤回的已发消息。")
+		return
+	}
+	// Plain text only has a destination when the owner replies to a mapped message.
+	if m.ReplyToMessage == nil && !strings.HasPrefix(cmd, "/") {
+		send("请回复访客消息或名片，或使用 /r ID 内容。")
 		return
 	}
 	u, rest := a.target(m, arg)
@@ -327,6 +332,10 @@ func (a *App) callback(api tg.API, q *models.CallbackQuery) {
 		return
 	case "allow", "trust", "deny":
 		h, ok := a.review[v]
+		if h.trustOnly && op != "trust" {
+			ack("此操作不适用")
+			return
+		}
 		delete(a.review, v)
 		if !ok || time.Now().After(h.Until) {
 			ack("已过期或已处理")
@@ -349,7 +358,13 @@ func (a *App) callback(api tg.API, q *models.CallbackQuery) {
 		}
 		ack("已处理")
 		s := "已放行 "
-		if !strings.HasPrefix(h.Msg.Text, "/start") && !a.forward(api, h.Msg, true) {
+		if h.editTarget > 0 {
+			current := a.user(id)
+			blocked := !current.On("trusted") && a.filtered(api, current, moderationText(h.Msg))
+			if blocked || !a.syncEdit(api, h.Msg, a.Owner, h.editTarget, current) {
+				s = "修改未同步 "
+			}
+		} else if !strings.HasPrefix(h.Msg.Text, "/start") && !a.forward(api, h.Msg, true) {
 			s = "消息未转发 "
 		}
 		api.Edit(a.Owner, mid, s+label(u), nil)
@@ -431,4 +446,9 @@ func (a *App) callback(api tg.API, q *models.CallbackQuery) {
 		}
 	}
 	ack("已处理")
+}
+
+func localDayStart(now time.Time) time.Time {
+	year, month, day := now.Date()
+	return time.Date(year, month, day, 0, 0, 0, 0, now.Location())
 }

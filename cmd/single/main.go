@@ -13,7 +13,21 @@ import (
 	"time"
 )
 
+func setupOwner(m *models.Message) int64 {
+	if !tg.Private(m) || strings.TrimSpace(m.Text) != "/start" {
+		return 0
+	}
+	return m.Chat.ID
+}
+func confirmOwner(id int64, input string) bool {
+	return id > 0 && tg.ID(strings.TrimSpace(input)) == id
+}
+
 func setup() int {
+	if _, err := os.Stat(".env"); err == nil {
+		fmt.Println("已有 .env，未更改配置。")
+		return 1
+	}
 	in := bufio.NewScanner(os.Stdin)
 	fmt.Print("请输入 BotFather Token：")
 	if !in.Scan() {
@@ -27,8 +41,8 @@ func setup() int {
 	defer cancel()
 	var id int64
 	b, e := tg.New(token, func(_ tg.API, u *models.Update) {
-		if tg.Private(u.Message) && id == 0 {
-			id = u.Message.Chat.ID
+		if owner := setupOwner(u.Message); owner > 0 && id == 0 {
+			id = owner
 			cancel()
 		}
 	}, cancel)
@@ -43,8 +57,13 @@ func setup() int {
 	fmt.Printf("请向 @%s 发送 /start，等待 3 分钟。\n", me.Username)
 	b.DeleteWebhook(ctx, &bot.DeleteWebhookParams{DropPendingUpdates: false})
 	b.Start(ctx)
+	if id == 0 {
+		fmt.Println("未收到有效的 /start，未创建配置。")
+		return 1
+	}
 	fmt.Printf("识别到 %d，请核对并重新输入自己的数字 ID：", id)
-	if !in.Scan() || tg.ID(in.Text()) <= 0 {
+	if !in.Scan() || !confirmOwner(id, in.Text()) {
+		fmt.Println("ID 不一致，未创建配置。")
 		return 1
 	}
 	f, e := os.OpenFile(".env", os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
@@ -52,7 +71,7 @@ func setup() int {
 		fmt.Println("无法新建 .env，已有配置不会被覆盖")
 		return 1
 	}
-	_, e = fmt.Fprintf(f, "BOT_TOKEN=%s\nADMIN_ID=%d\n", token, tg.ID(in.Text()))
+	_, e = fmt.Fprintf(f, "BOT_TOKEN=%s\nADMIN_ID=%d\n", token, id)
 	if f.Close() != nil || e != nil {
 		return 1
 	}

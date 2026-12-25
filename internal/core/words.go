@@ -95,9 +95,11 @@ func (a *App) reloadWordsCache() {
 	on, excluded := a.GetEnabledWordGroups(), a.listSetting("disabled_preset_words")
 	seen := map[string]bool{}
 	a.wordsCache = nil
+	a.compactWords = nil
 	add := func(w string) {
 		if w != "" && !seen[w] {
 			a.wordsCache = append(a.wordsCache, w)
+			a.compactWords = append(a.compactWords, latin.MatchString(w))
 			seen[w] = true
 		}
 	}

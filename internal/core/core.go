@@ -5,7 +5,6 @@ import (
 	"crypto/rand"
 	_ "embed"
 	"fmt"
-	"github.com/go-telegram/bot"
 	"github.com/go-telegram/bot/models"
 	"log"
 	"os"
@@ -40,8 +39,10 @@ func ConfigEnv() Config {
 }
 
 type held struct {
-	Msg   *models.Message
-	Until time.Time
+	Msg        *models.Message
+	Until      time.Time
+	trustOnly  bool
+	editTarget int
 }
 type session struct {
 	Appeal      *appealState
@@ -54,7 +55,9 @@ type session struct {
 	Last        time.Time
 }
 type App struct {
-	wordsCache []string
+	wordsCache   []string
+	compactWords []bool
+	nextPrune    time.Time
 	*store.DB
 	Config
 	spam                         *antispam.Client
@@ -100,6 +103,10 @@ func (a *App) clean() {
 			delete(a.review, k)
 		}
 	}
+	if now.Before(a.nextPrune) {
+		return
+	}
+	a.nextPrune = now.Add(time.Hour)
 	if a.Retention > 0 {
 		a.Run("UPDATE messages SET text=NULL,media_id=NULL WHERE created_at<? AND (text IS NOT NULL OR media_id IS NOT NULL)", now.AddDate(0, 0, -a.Retention).UnixMilli())
 	}
@@ -224,7 +231,14 @@ func (a *App) Handle(api tg.API, u *models.Update) {
 		return
 	}
 	if !user.On("verified") && !user.On("trusted") {
-		if !start && len(s.Pending) < 10 && (!once || len(s.Pending) == 0) {
+		if !start {
+			if len(s.Pending) >= 10 || (once && len(s.Pending) > 0) {
+				if now.After(s.Question.until) {
+					a.ask(api, id, s)
+				}
+				api.Send(id, "这条消息未暂存，请完成验证后重新发送。", nil)
+				return
+			}
 			s.Pending = append(s.Pending, m)
 		}
 		if start || now.After(s.Question.until) {
@@ -296,6 +310,9 @@ func (a *App) finishVerification(api tg.API, id int64, s *session) {
 	}
 }
 func (a *App) block(api tg.API, m *models.Message, u store.Row, reason string) {
+	a.blockEdit(api, m, u, reason, 0)
+}
+func (a *App) blockEdit(api tg.API, m *models.Message, u store.Row, reason string, mid int) {
 	id := u.Int("id")
 	now := time.Now()
 	a.offerAppeal(api, id)
@@ -305,6 +322,7 @@ func (a *App) block(api tg.API, m *models.Message, u store.Row, reason string) {
 			for key, item := range a.review {
 				if item.Msg.Chat.ID == id && strings.HasPrefix(item.Msg.Text, "/start") && now.Before(item.Until) {
 					item.Msg = m
+					item.editTarget = mid
 					a.review[key] = item
 					break
 				}
@@ -313,60 +331,23 @@ func (a *App) block(api tg.API, m *models.Message, u store.Row, reason string) {
 		return
 	}
 	key := rand.Text()[:16]
-	a.review[key] = held{m, now.Add(24 * time.Hour)}
+	a.review[key] = held{Msg: m, Until: now.Add(24 * time.Hour), trustOnly: true, editTarget: mid}
 	if api.Send(a.Owner, "🛡️ "+reason+"，已拦截 "+label(u), tg.Keys{{tg.B("✅ 信任并放行", "trust:"+key)}}) == 0 {
 		delete(a.review, key)
 		a.Run("UPDATE users SET last_cas_notice=0 WHERE id=?", id)
 	}
 }
 func (a *App) hold(api tg.API, m *models.Message, u store.Row, reason string) {
+	a.holdMessage(api, m, u, reason, 0)
+}
+func (a *App) holdMessage(api tg.API, m *models.Message, u store.Row, reason string, editTarget int) {
 	key := rand.Text()[:16]
-	a.review[key] = held{m, time.Now().Add(24 * time.Hour)}
-	text := fmt.Sprintf("🔍 观察期审核\n%s\n%s\n%s", label(u), reason, tg.Clip(m.Text+m.Caption, 300))
+	a.review[key] = held{Msg: m, Until: time.Now().Add(24 * time.Hour), editTarget: editTarget}
+	text := fmt.Sprintf("🔍 观察期审核\n%s\n%s\n%s", label(u), reason, tg.Clip(moderationText(m), 600))
 	if api.Send(a.Owner, text, tg.Keys{{tg.B("放行", "allow:"+key), tg.B("放行并信任", "trust:"+key), tg.B("封禁", "deny:"+key)}}) == 0 {
 		delete(a.review, key)
 		api.Send(m.Chat.ID, "提交审核失败，请稍后重试。", nil)
 		return
 	}
 	api.Send(m.Chat.ID, "消息已提交主人审核。", nil)
-}
-func (a *App) edit(api tg.API, m *models.Message) {
-	id := m.Chat.ID
-	target := a.Owner
-	var mid int
-	if id == a.Owner {
-		r := a.One("SELECT * FROM messages WHERE admin_msg_id=? AND direction='out' ORDER BY id DESC LIMIT 1", m.ID)
-		mid = int(r.Int("user_msg_id"))
-		target = r.Int("user_id")
-	} else {
-		r := a.One("SELECT * FROM messages WHERE user_id=? AND user_msg_id=? AND direction='in' ORDER BY id DESC LIMIT 1", id, m.ID)
-		mid = int(r.Int("admin_msg_id"))
-		if mid == 0 {
-			return
-		}
-		u := a.user(id)
-		if u == nil || u.On("banned") {
-			return
-		}
-		act, reason := a.spam.Decide(api.Ctx, id, a.Setting("antispam_level", "standard"), u.On("verified"), u.On("trusted"))
-		if act == antispam.Block {
-			a.block(api, m, u, reason)
-			return
-		}
-		if act == antispam.Review {
-			a.hold(api, m, u, reason)
-			return
-		}
-		if !u.On("trusted") && a.filtered(api, u, m.Text+m.Caption) {
-			return
-		}
-	}
-	if mid <= 0 || target <= 0 {
-		return
-	}
-	if m.Text != "" {
-		api.Edit(target, mid, m.Text, nil)
-	} else {
-		api.EditMessageCaption(api.Ctx, &bot.EditMessageCaptionParams{ChatID: target, MessageID: mid, Caption: m.Caption})
-	}
 }

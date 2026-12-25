@@ -5,7 +5,7 @@
 ## 建立私人信箱
 
 1. 私聊官方 @BotFather，发送 /newbot，填写显示名和以 bot 结尾的用户名。妥善保存 Token，确保没有其他实例轮询。
-2. 执行 `./tg-porchlight setup`。输入 Token 后给新 Bot 发 /start，核对并输入自己的数字 ID。向导只新建 .env。也可复制 .env.example 为 .env 并直接填 BOT_TOKEN、ADMIN_ID。Linux 下执行 `chmod 600 .env`。
+2. 执行 `./tg-porchlight setup`。输入 Token 后给新 Bot 发 /start，核对并输入自己的数字 ID。ID 不一致或超时会退出，不写入配置。向导只新建 .env。也可复制 .env.example 为 .env 并直接填 BOT_TOKEN、ADMIN_ID。Linux 下执行 `chmod 600 .env`。
 3. 如有 Combot CAS 密钥，在 .env 写入 CAS_API_KEY，留空也能使用 LOLS。DB_PATH 默认 data/bot.db。MESSAGE_LOG=false 只存元数据，DISABLE_BROADCAST=true 禁用广播。启用时用 `/broadcast 内容` 预览人数后确认。
 4. 执行 `./tg-porchlight`，主人发 /menu。另一账号发「你好」并验证，主人回复来信，确认访客收到。Ctrl+C 停止。
 

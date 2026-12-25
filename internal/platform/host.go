@@ -3,6 +3,7 @@ package platform
 import (
 	"context"
 	"crypto/cipher"
+	"crypto/rand"
 	"fmt"
 	"github.com/go-telegram/bot"
 	"github.com/go-telegram/bot/models"
@@ -18,7 +19,14 @@ import (
 	"time"
 )
 
+type removal struct {
+	action, created, bot string
+	until                time.Time
+}
+
 type Host struct {
+	removals    map[int64]removal
+	nextCleanup time.Time
 	*store.DB
 	cipher       cipher.AEAD
 	sup          *supervisor.Supervisor
@@ -50,6 +58,10 @@ func Run(ctx context.Context) int {
 		return 1
 	}
 	defer db.Close()
+	if !acceptsKey(db, key) {
+		log.Print("无法解密已有绑定，请检查原密钥及数据库。未更改启动状态。")
+		return 2
+	}
 	service, e := antispam.Serve(antispam.New(antispam.Config{DB: db.DB, Key: tg.Env("CAS_API_KEY", ""), Shared: true}))
 	if e != nil {
 		log.Print("本地反广告服务启动失败")
@@ -76,7 +88,7 @@ func Run(ctx context.Context) int {
 		tg.API{Bot: b, Ctx: short}.Send(id, msg, nil)
 	}})
 	defer h.sup.Close()
-	for _, r := range h.Rows("SELECT * FROM tenants WHERE status='running'") {
+	for _, r := range h.Rows("SELECT * FROM tenants WHERE status='running' AND NOT EXISTS (SELECT 1 FROM users WHERE user_id=owner_id AND banned=1)") {
 		h.start(r)
 	}
 	b.SetMyCommands(ctx, &bot.SetMyCommandsParams{Commands: []models.BotCommand{{Command: "start", Description: "召唤分身"}, {Command: "menu", Description: "我的分身"}, {Command: "help", Description: "帮助"}, {Command: "reverify", Description: "重新验证"}}})
@@ -96,6 +108,8 @@ func (h *Host) start(r store.Row) {
 	h.Run("UPDATE tenants SET status=?,updated_at=? WHERE owner_id=?", status, time.Now().UnixMilli(), id)
 }
 func (h *Host) stop(id int64, remove bool) bool {
+	delete(h.removals, id)
+	delete(h.replace, id)
 	h.sup.Stop(id)
 	h.Run("UPDATE tenants SET status='stopped',updated_at=? WHERE owner_id=?", time.Now().UnixMilli(), id)
 	if remove && id > 0 && h.tenant(id) != nil {
@@ -192,6 +206,28 @@ func (h *Host) handle(api tg.API, u *models.Update) {
 		return
 	}
 	now := time.Now()
+	if !now.Before(h.nextCleanup) {
+		h.nextCleanup = now.Add(time.Minute)
+		for k, v := range h.removals {
+			if !now.Before(v.until) {
+				delete(h.removals, k)
+			}
+		}
+		for k, v := range h.replace {
+			if !now.Before(v) {
+				delete(h.replace, k)
+			}
+		}
+		for k, v := range h.attempts {
+			if len(v) == 0 || now.Sub(v[len(v)-1]) >= time.Minute {
+				delete(h.attempts, k)
+			}
+		}
+	}
+	// Each destructive prompt is bound to one owner and one binding, and consumed
+	// by the next interaction, including cancellation or opening a new prompt.
+	pending := h.removals[id]
+	delete(h.removals, id)
 	h.Run("INSERT INTO users(user_id,username,created_at) VALUES(?,?,?) ON CONFLICT(user_id) DO UPDATE SET username=excluded.username", id, name, now.UnixMilli())
 	r := h.One("SELECT * FROM users WHERE user_id=?", id)
 	if r.On("banned") {
@@ -254,11 +290,21 @@ func (h *Host) handle(api tg.API, u *models.Update) {
 		}
 	case "delete":
 		if tenant != nil {
-			api.Send(id, "永久删除全部分身数据？", tg.Keys{{tg.B("确认删除", "remove:"+tenant["created_at"]), tg.B("取消", "home")}})
+			if h.removals == nil {
+				h.removals = make(map[int64]removal)
+			}
+			confirm := removal{action: "remove:" + rand.Text(), created: tenant["created_at"], bot: tenant["bot_id"], until: now.Add(5 * time.Minute)}
+			if api.Send(id, "永久删除 @"+tenant["bot_username"]+" 的全部分身数据？五分钟内有效。", tg.Keys{{tg.B("确认删除", confirm.action), tg.B("取消", "home")}}) > 0 {
+				h.removals[id] = confirm
+			}
 		}
 		return
 	default:
-		if tenant != nil && action == "remove:"+tenant["created_at"] {
+		if strings.HasPrefix(action, "remove:") {
+			if tenant == nil || pending.action != action || !now.Before(pending.until) || pending.created != tenant["created_at"] || pending.bot != tenant["bot_id"] {
+				api.Send(id, "确认已失效，请重新操作。", nil)
+				return
+			}
 			if !h.stop(id, true) {
 				api.Send(id, "删除失败", nil)
 				return

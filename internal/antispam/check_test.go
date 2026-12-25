@@ -228,3 +228,24 @@ func TestLevels(t *testing.T) {
 		t.Fatal("double hit")
 	}
 }
+
+func TestSharedSlowCASPreservesLOLS(t *testing.T) {
+	c := mock(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/check" {
+			<-r.Context().Done()
+			return
+		}
+		fmt.Fprint(w, `{"ok":true,"banned":true}`)
+	})
+	c.Shared = true
+	service, e := Serve(c)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer service.Close()
+	worker := New(Config{InternalURL: service.URL, Token: service.Token})
+	r := worker.Check(t.Context(), 42)
+	if !reflect.DeepEqual(r.Hits, []string{"lols"}) || r.Checked["cas"] != nil || entries(c) != 1 {
+		t.Fatalf("lost available result: %+v", r)
+	}
+}

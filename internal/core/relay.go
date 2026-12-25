@@ -26,8 +26,8 @@ func (a *App) filtered(api tg.API, u store.Row, text string) bool {
 	}
 	text = normalize(text)
 	compact := separators.ReplaceAllString(text, "")
-	for _, word := range a.wordsCache {
-		if word == "" || !(strings.Contains(text, word) || latin.MatchString(word) && strings.Contains(compact, word)) {
+	for i, word := range a.wordsCache {
+		if !strings.Contains(text, word) && !(compact != text && a.compactWords[i] && strings.Contains(compact, word)) {
 			continue
 		}
 		id := u.Int("id")
@@ -107,10 +107,10 @@ func (a *App) forward(api tg.API, m *models.Message, approved bool) bool {
 	}
 	text := m.Text + m.Caption
 	if !u.On("trusted") {
-		if a.filtered(api, u, text) {
+		if a.filtered(api, u, moderationText(m)) {
 			return false
 		}
-		if !approved && a.Setting("probation_on", "1") == "1" && u.Int("passed_count") < int64(a.Probation) && risk.MatchString(normalize(text)) {
+		if !approved && a.Setting("probation_on", "1") == "1" && u.Int("passed_count") < int64(a.Probation) && risky(m) {
 			a.hold(api, m, u, "含链接、提及或手机号")
 			return false
 		}
@@ -145,4 +145,30 @@ func (a *App) forward(api tg.API, m *models.Message, approved bool) bool {
 		a.Run("UPDATE users SET last_away_notice=? WHERE id=?", time.Now().UnixMilli(), id)
 	}
 	return true
+}
+
+func risky(m *models.Message) bool {
+	for _, entities := range [][]models.MessageEntity{m.Entities, m.CaptionEntities} {
+		for _, e := range entities {
+			switch e.Type {
+			case "text_link", "text_mention", "url", "mention", "phone_number":
+				return true
+			}
+		}
+	}
+	return risk.MatchString(normalize(m.Text + m.Caption))
+}
+
+// A hyperlink's visible label may be unrelated to its destination.
+func moderationText(m *models.Message) string {
+	var links strings.Builder
+	for _, group := range [][]models.MessageEntity{m.Entities, m.CaptionEntities} {
+		for _, e := range group {
+			if e.Type == "text_link" && e.URL != "" {
+				links.WriteString(e.URL)
+				links.WriteByte('\n')
+			}
+		}
+	}
+	return links.String() + m.Text + m.Caption
 }

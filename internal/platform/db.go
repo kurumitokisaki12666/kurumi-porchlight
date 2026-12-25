@@ -97,3 +97,15 @@ func (h *Host) bind(owner, botID int64, name, token string, replace bool) error 
 	}
 	return tx.Commit()
 }
+
+// Check existing bindings before any status writes. One damaged row must not
+// prevent the remaining bots from starting with the correct secret.
+func acceptsKey(db *store.DB, key cipher.AEAD) bool {
+	rows := db.Rows("SELECT token_enc FROM tenants")
+	for _, r := range rows {
+		if _, err := decrypt(key, r["token_enc"]); err == nil {
+			return true
+		}
+	}
+	return len(rows) == 0
+}

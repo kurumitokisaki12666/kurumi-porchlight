@@ -33,7 +33,10 @@ func Serve(client *Client) (*Service, error) {
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(client.Check(r.Context(), id))
+		// Reserve part of the worker deadline to return the other source's result.
+		ctx, cancel := context.WithTimeout(r.Context(), Timeout-250*time.Millisecond)
+		defer cancel()
+		json.NewEncoder(w).Encode(client.Check(ctx, id))
 	})}
 	go s.server.Serve(ln)
 	return s, nil
