@@ -33,30 +33,41 @@ func shuffle(b []byte) {
 	}
 }
 
-const ChoiceCount = 8
+const ChoiceCount = 24
+const Columns = 3
 
-// Each pair of positions has two variants. All eight combinations are
-// equally likely, so counting common characters cannot identify the answer.
-func problem() ([ChoiceCount]string, int) {
-	positions := []byte{0, 1, 2, 3, 4, 5}
-	shuffle(positions)
-	var choices [ChoiceCount]string
-	var variants [Length][2]byte
-	for i, group := range []string{digits, letters, symbols, alphabet, alphabet, alphabet} {
-		a := pick(len(group))
-		b := (a + 1 + pick(len(group)-1)) % len(group)
-		variants[i] = [2]byte{group[a], group[b]}
-	}
-	for mask := range choices {
-		var code [Length]byte
-		for i, p := range positions {
-			code[p] = variants[i][(mask>>(i%3))&1]
+func distance(a, b string) int {
+	n := 0
+	for i := range a {
+		if a[i] != b[i] {
+			n++
 		}
-		choices[mask] = string(code[:])
 	}
-	for i := len(choices) - 1; i > 0; i-- {
-		j := pick(i + 1)
-		choices[i], choices[j] = choices[j], choices[i]
+	return n
+}
+
+// Generate the whole grid before picking the answer. Each candidate has
+// its own mix and order of characters. Keep near matches apart.
+func problem() ([ChoiceCount]string, int) {
+	var choices [ChoiceCount]string
+	for i := range choices {
+	candidate:
+		for {
+			var code [Length]byte
+			for j, group := range [...]string{digits, letters, symbols, alphabet, alphabet, alphabet} {
+				code[j] = group[pick(len(group))]
+			}
+			shuffle(code[:])
+			text := string(code[:])
+			for j, other := range choices[:i] {
+				d := distance(text, other)
+				if d < 3 || d < 4 && (j/Columns == i/Columns || i-j == Columns) {
+					continue candidate
+				}
+			}
+			choices[i] = text
+			break
+		}
 	}
 	return choices, pick(len(choices))
 }

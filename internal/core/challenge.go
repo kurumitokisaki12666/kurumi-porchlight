@@ -23,10 +23,10 @@ type imageChallenge struct {
 func (q imageChallenge) keyboard() *models.InlineKeyboardMarkup {
 	var rows tg.Keys
 	for i, text := range q.choices {
-		if i%2 == 0 {
+		if i%captcha.Columns == 0 {
 			rows = append(rows, nil)
 		}
-		rows[i/2] = append(rows[i/2], tg.B(text, q.prefix+strconv.Itoa(i)))
+		rows[i/captcha.Columns] = append(rows[i/captcha.Columns], tg.B(text, q.prefix+strconv.Itoa(i)))
 	}
 	rows = append(rows, []tg.Button{tg.B("换图", q.prefix+"new")})
 	return &models.InlineKeyboardMarkup{InlineKeyboard: rows}
@@ -120,7 +120,8 @@ func (s *Keypad) Press(api tg.API, cb *models.CallbackQuery) KeyResult {
 		s.Issue(api, id)
 		return KeyPending
 	}
-	if len(op) != 1 || op[0] < '0' || int(op[0]-'0') >= len(q.choices) {
+	index, err := strconv.Atoi(op)
+	if err != nil || index < 0 || index >= len(q.choices) || strconv.Itoa(index) != op {
 		api.Ack(cb, "请点选与动图一致的整串字符")
 		return KeyPending
 	}
@@ -130,7 +131,7 @@ func (s *Keypad) Press(api tg.API, cb *models.CallbackQuery) KeyResult {
 	// Consume even an instant correct click. A replay must never get a
 	// second chance once the minimum display interval has passed.
 	fast := now.Before(done.ready)
-	wrong := fast || op != strconv.Itoa(done.answer)
+	wrong := fast || index != done.answer
 	if fast {
 		api.Ack(cb, "操作太快，请看清动图再选")
 	} else if wrong {

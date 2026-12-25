@@ -18,7 +18,7 @@ func TestCodes(t *testing.T) {
 	}
 	for range 10000 {
 		choices, answer := problem()
-		if answer < 0 || answer >= 8 || len(choices) != 8 {
+		if answer < 0 || answer >= len(choices) || len(choices) != 24 {
 			t.Fatal(answer)
 		}
 		seen := map[string]bool{}
@@ -27,14 +27,14 @@ func TestCodes(t *testing.T) {
 				t.Fatal(choices)
 			}
 			seen[code] = true
-			for _, other := range choices[:i] {
+			for k, other := range choices[:i] {
 				diff := 0
 				for j := range code {
 					if code[j] != other[j] {
 						diff++
 					}
 				}
-				if diff < 2 {
+				if diff < 3 || diff < 4 && (i/3 == k/3 || i-k == 3) {
 					t.Fatal(choices)
 				}
 			}
