@@ -206,7 +206,7 @@ func (a *App) Handle(api tg.API, u *models.Update) {
 			return
 		}
 		if s.Question.message != 0 && captcha.LooksLikeAnswer(m.Text) {
-			api.Send(id, "请直接点选图下方的字符按钮。", nil)
+			api.Send(id, "请点一下与动图完全相同的选项。", nil)
 			return
 		}
 	}

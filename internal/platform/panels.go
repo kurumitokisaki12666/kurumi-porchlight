@@ -71,7 +71,7 @@ func (h *Host) welcome(id int64, verified bool) panel {
 			body += "\n\n契约的第一步已经完成。现在，只差一把钥匙了。"
 		}
 	} else {
-		body += "\n\n先让我认一认你，好吗？点下方按钮，再从左到右点选动图里的六个字符。"
+		body += "\n\n先让我认一认你，好吗？点下方按钮，选出和动图一模一样的那一串吧。"
 	}
 	return card("🕰 狂三的刻刻帝 · 分身托管", body+"\n\n"+h.capacity(), tg.Keys{{entry}, {tg.B("📖 初次见面 · 使用说明", "help")}})
 }
@@ -95,7 +95,7 @@ func (h *Host) menuView(id int64, banner string) panel {
 		{tg.B("📖 使用说明", "help"), back()}})
 }
 func helpView() panel {
-	return card("📖 刻刻帝 · 使用说明", "<b>本体与分身</b>\n在这里用 /menu 管理分身。第一次召唤前，点选动态图里的六个字符。需要重新验证自己时，发送 /reverify。\n\n<b>让她替你收信</b>\n先打开分身，发送 /start，再把她的链接交给访客。回复来信或名片即可回信。在分身里发送 /menu 调整过滤和观察期。\n\n<b>休息与消散</b>\n休息只是停下时钟，记录还在。消散会永久删除分身数据。\n\n"+trustNotice, tg.Keys{{tg.B("🌑 我的分身", "home"), back()}})
+	return card("📖 刻刻帝 · 使用说明", "<b>本体与分身</b>\n在这里用 /menu 管理分身。第一次召唤前，从八个选项里点一下与动图一致的完整答案。需要重新验证自己时，发送 /reverify。\n\n<b>让她替你收信</b>\n先打开分身，发送 /start，再把她的链接交给访客。回复来信或名片即可回信。在分身里发送 /menu 调整过滤和观察期。\n\n<b>休息与消散</b>\n休息只是停下时钟，记录还在。消散会永久删除分身数据。\n\n"+trustNotice, tg.Keys{{tg.B("🌑 我的分身", "home"), back()}})
 }
 func bindingView(r store.Row) panel {
 	title := "🕰 召唤你的分身"

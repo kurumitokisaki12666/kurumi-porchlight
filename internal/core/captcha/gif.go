@@ -33,34 +33,38 @@ func shuffle(b []byte) {
 	}
 }
 
-// The keyboard has a fixed mix regardless of which characters form the answer.
-func problem() (string, string) {
-	var keys []byte
-	for _, group := range []struct {
-		set   string
-		count int
-	}{{digits, 6}, {letters, 6}, {symbols, 4}} {
-		b := []byte(group.set)
-		shuffle(b)
-		keys = append(keys, b[:group.count]...)
+const ChoiceCount = 8
+
+// Each pair of positions has two variants. All eight combinations are
+// equally likely, so counting common characters cannot identify the answer.
+func problem() ([ChoiceCount]string, int) {
+	positions := []byte{0, 1, 2, 3, 4, 5}
+	shuffle(positions)
+	var choices [ChoiceCount]string
+	var variants [Length][2]byte
+	for i, group := range []string{digits, letters, symbols, alphabet, alphabet, alphabet} {
+		a := pick(len(group))
+		b := (a + 1 + pick(len(group)-1)) % len(group)
+		variants[i] = [2]byte{group[a], group[b]}
 	}
-	shuffle(keys)
-	for {
-		code := make([]byte, Length)
-		for i := range code {
-			code[i] = keys[pick(len(keys))]
+	for mask := range choices {
+		var code [Length]byte
+		for i, p := range positions {
+			code[p] = variants[i][(mask>>(i%3))&1]
 		}
-		text := string(code)
-		if strings.ContainsAny(text, digits) && strings.ContainsAny(text, letters) && strings.ContainsAny(text, symbols) {
-			return text, string(keys)
-		}
+		choices[mask] = string(code[:])
 	}
+	for i := len(choices) - 1; i > 0; i-- {
+		j := pick(i + 1)
+		choices[i], choices[j] = choices[j], choices[i]
+	}
+	return choices, pick(len(choices))
 }
 
-func New() ([]byte, string, string, error) {
-	code, keys := problem()
-	data, err := render(code)
-	return data, code, keys, err
+func New() ([]byte, [ChoiceCount]string, int, error) {
+	choices, answer := problem()
+	data, err := render(choices[answer])
+	return data, choices, answer, err
 }
 
 func LooksLikeAnswer(text string) bool {

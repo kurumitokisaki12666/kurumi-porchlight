@@ -3,6 +3,7 @@ package core
 import (
 	"bytes"
 	"crypto/rand"
+	"strconv"
 	"strings"
 	"time"
 
@@ -13,23 +14,21 @@ import (
 )
 
 type imageChallenge struct {
-	answer, input, prefix, keys string
-	message                     int
-	until                       time.Time
+	prefix          string
+	choices         [captcha.ChoiceCount]string
+	answer, message int
+	until           time.Time
 }
 
 func (q imageChallenge) keyboard() *models.InlineKeyboardMarkup {
-	key := func(text, action string) tg.Button { return tg.B(text, q.prefix+action) }
-	progress := strings.Repeat("● ", len(q.input)) + strings.Repeat("○ ", captcha.Length-len(q.input))
-	rows := tg.Keys{{key(progress, "progress")}}
-	for i := 0; i < len(q.keys); i += 4 {
-		var keys []tg.Button
-		for _, ch := range q.keys[i : i+4] {
-			keys = append(keys, key(string(ch), string(ch)))
+	var rows tg.Keys
+	for i, text := range q.choices {
+		if i%2 == 0 {
+			rows = append(rows, nil)
 		}
-		rows = append(rows, keys)
+		rows[i/2] = append(rows[i/2], tg.B(text, q.prefix+strconv.Itoa(i)))
 	}
-	rows = append(rows, []tg.Button{key("⌫ 退格", "back"), key("换图", "new")})
+	rows = append(rows, []tg.Button{tg.B("换图", q.prefix+"new")})
 	return &models.InlineKeyboardMarkup{InlineKeyboard: rows}
 }
 
@@ -63,8 +62,8 @@ func (s *Keypad) Issue(api tg.API, id int64) bool {
 	}
 	s.Challenges = append(s.Challenges, now)
 	q := imageChallenge{prefix: "vf:" + rand.Text()[:16] + ":"}
-	data, code, keys, err := captcha.New()
-	q.keys = keys
+	data, choices, answer, err := captcha.New()
+	q.choices = choices
 	var sent *models.Message
 	if err == nil {
 		sent, err = api.SendAnimation(api.Ctx, &bot.SendAnimationParams{ChatID: id, Animation: &models.InputFileUpload{Filename: "challenge.gif", Data: bytes.NewReader(data)}, ReplyMarkup: q.keyboard()})
@@ -76,7 +75,7 @@ func (s *Keypad) Issue(api tg.API, id int64) bool {
 	if old := s.Question.message; old != 0 && old != sent.ID {
 		api.Delete(id, old)
 	}
-	q.answer, q.message, q.until = code, sent.ID, time.Now().Add(5*time.Minute)
+	q.answer, q.message, q.until = answer, sent.ID, time.Now().Add(5*time.Minute)
 	s.Question = q
 	return true
 }
@@ -106,18 +105,8 @@ func (s *Keypad) Press(api tg.API, cb *models.CallbackQuery) KeyResult {
 		s.Issue(api, id)
 		return KeyPending
 	}
-	switch {
-	case op == "back" && len(q.input) > 0:
-		q.input = q.input[:len(q.input)-1]
-	case len(op) == 1 && strings.Contains(q.keys, op):
-		q.input += op
-	default:
-		api.Ack(cb, "从左到右点选图中字符")
-		return KeyPending
-	}
-	if len(q.input) < captcha.Length {
-		api.Ack(cb, "")
-		api.EditMessageReplyMarkup(api.Ctx, &bot.EditMessageReplyMarkupParams{ChatID: id, MessageID: q.message, ReplyMarkup: q.keyboard()})
+	if len(op) != 1 || op[0] < '0' || int(op[0]-'0') >= len(q.choices) {
+		api.Ack(cb, "请点选与动图一致的整串字符")
 		return KeyPending
 	}
 	// Consume the entire challenge before any further requests. Never report partial correctness.
@@ -125,7 +114,7 @@ func (s *Keypad) Press(api tg.API, cb *models.CallbackQuery) KeyResult {
 	*q = imageChallenge{}
 	api.Ack(cb, "")
 	api.Delete(id, done.message)
-	if done.input != done.answer {
+	if op != strconv.Itoa(done.answer) {
 		return KeyFailed
 	}
 	return KeyPassed

@@ -105,8 +105,13 @@ func TestHostJourney(t *testing.T) {
 	getKey := func() string {
 		r := take("sendAnimation")
 		var kb models.InlineKeyboardMarkup
-		if json.Unmarshal([]byte(r.markup), &kb) != nil || len(kb.InlineKeyboard) != 6 || !strings.Contains(r.markup, "换图") {
+		if json.Unmarshal([]byte(r.markup), &kb) != nil || len(kb.InlineKeyboard) != 5 || !strings.Contains(r.markup, "换图") {
 			t.Fatal(r)
+		}
+		for _, row := range kb.InlineKeyboard[:4] {
+			if len(row) != 2 || len(row[0].Text) != 6 || len(row[1].Text) != 6 {
+				t.Fatal(row)
+			}
 		}
 		return kb.InlineKeyboard[1][0].CallbackData
 	}
@@ -135,19 +140,18 @@ func TestHostJourney(t *testing.T) {
 	}
 	click("vf:e:0")
 	click(old)
+	if row().Int("verify_fails") != 1 || row().Int("verified_until") != 0 {
+		t.Fatal("stale option accepted")
+	}
 	click(key)
-	if r := take("editMessageReplyMarkup"); !strings.Contains(r.markup, "● ○") || row().Int("verified_until") != 0 {
-		t.Fatal(r)
+	if row().Int("verified_until") == 0 {
+		if row().Int("verify_fails") != 2 {
+			t.Fatal("one click must submit")
+		}
+		take("sendMessage")
+		getKey()
+		h.verdict(api, 42, row(), core.KeyPassed, time.Now())
 	}
-	for range 5 {
-		click(key)
-	}
-	if row().Int("verify_fails") != 2 {
-		t.Fatal("wrong answer not counted")
-	}
-	take("sendMessage")
-	getKey()
-	h.verdict(api, 42, row(), core.KeyPassed, time.Now())
 	if row().Int("verified_until") <= time.Now().Add(29*24*time.Hour).UnixMilli() || row().Int("verify_fails") != 0 || h.pads[42] != nil {
 		t.Fatal("verification lifetime")
 	}

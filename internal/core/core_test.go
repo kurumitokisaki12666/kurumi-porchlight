@@ -58,7 +58,7 @@ func fixtureFor(t *testing.T) *fixture {
 			} else {
 				defer file.Close()
 				g, e := gif.DecodeAll(file)
-				if e != nil || len(g.Image) < 2 || r.FormValue("caption") != "" || !strings.Contains(r.FormValue("reply_markup"), "退格") {
+				if e != nil || len(g.Image) < 2 || r.FormValue("caption") != "" || !strings.Contains(r.FormValue("reply_markup"), "换图") || strings.Contains(r.FormValue("reply_markup"), "退格") {
 					t.Error("invalid animation", e)
 				}
 			}

@@ -61,7 +61,7 @@ func (h *Host) gate(api tg.API, id int64, u store.Row, text, action string, cb *
 	}
 	if !key {
 		if h.pads[id] != nil && h.pads[id].Active(now) && action == "" && text != "/menu" {
-			api.Send(id, "啊啦，不用打字。请从左到右点选图下的六个字符。", nil)
+			api.Send(id, "啊啦，不用打字。选出和动图一模一样的那一串就好。", nil)
 			return false
 		}
 		h.issue(api, id)

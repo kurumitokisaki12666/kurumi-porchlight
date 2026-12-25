@@ -17,9 +17,27 @@ func TestCodes(t *testing.T) {
 		}
 	}
 	for range 10000 {
-		code, keys := problem()
-		if len(code) != 6 || len(keys) != 16 || strings.Trim(code, keys) != "" || !strings.ContainsAny(code, digits) || !strings.ContainsAny(code, letters) || !strings.ContainsAny(code, symbols) {
-			t.Fatal(code)
+		choices, answer := problem()
+		if answer < 0 || answer >= 8 || len(choices) != 8 {
+			t.Fatal(answer)
+		}
+		seen := map[string]bool{}
+		for i, code := range choices {
+			if seen[code] || len(code) != 6 || strings.Trim(code, alphabet) != "" || !strings.ContainsAny(code, digits) || !strings.ContainsAny(code, letters) || !strings.ContainsAny(code, symbols) {
+				t.Fatal(choices)
+			}
+			seen[code] = true
+			for _, other := range choices[:i] {
+				diff := 0
+				for j := range code {
+					if code[j] != other[j] {
+						diff++
+					}
+				}
+				if diff < 2 {
+					t.Fatal(choices)
+				}
+			}
 		}
 	}
 }
