@@ -95,7 +95,7 @@ func (h *Host) menuView(id int64, banner string) panel {
 		{tg.B("📖 使用说明", "help"), back()}})
 }
 func helpView() panel {
-	return card("📖 刻刻帝 · 使用说明", "<b>本体与分身</b>\n在这里用 /menu 管理分身。第一次召唤前，从 24 个选项里点一下与动图一致的完整答案。需要重新验证自己时，发送 /reverify。\n\n<b>让她替你收信</b>\n先打开分身，发送 /start，再把她的链接交给访客。回复来信或名片即可回信。在分身里发送 /menu 调整过滤和观察期。\n\n<b>休息与消散</b>\n休息只是停下时钟，记录还在。消散会永久删除分身数据。\n\n"+trustNotice, tg.Keys{{tg.B("🌑 我的分身", "home"), back()}})
+	return card("📖 刻刻帝 · 使用说明", "<b>本体与分身</b>\n在这里用 /menu 管理分身。第一次召唤前，从 9 个选项里点一下与动图一致的完整答案。需要重新验证自己时，发送 /reverify。\n\n<b>让她替你收信</b>\n先打开分身，发送 /start，再把她的链接交给访客。回复来信或名片即可回信。在分身里发送 /menu 调整过滤和观察期。\n\n<b>休息与消散</b>\n休息只是停下时钟，记录还在。消散会永久删除分身数据。\n\n"+trustNotice, tg.Keys{{tg.B("🌑 我的分身", "home"), back()}})
 }
 func bindingView(r store.Row) panel {
 	title := "🕰 召唤你的分身"

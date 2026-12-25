@@ -18,7 +18,7 @@ func TestGIFVerification(t *testing.T) {
 	f.send(1, "来信")
 	s := f.visitors[1]
 	old := s.Question
-	if len(old.choices[old.answer]) != 6 || len(old.keyboard().InlineKeyboard) != 9 {
+	if len(old.choices[old.answer]) != 6 || len(old.keyboard().InlineKeyboard) != 4 {
 		t.Fatal("bad challenge")
 	}
 	f.send(1, old.choices[old.answer])
@@ -35,7 +35,7 @@ func TestGIFVerification(t *testing.T) {
 		t.Fatal("expiry")
 	}
 	q := s.Question
-	for _, bad := range []string{"back", "24", "-1", "+1", "023", "00", "A", ""} {
+	for _, bad := range []string{"back", "9", "24", "-1", "+1", "023", "00", "A", ""} {
 		f.click(1, q.prefix+bad)
 	}
 	if s.Question != q || f.user(1).Int("verify_fails") != 0 {
@@ -166,10 +166,10 @@ func TestEveryChoicePosition(t *testing.T) {
 	original := s.Question
 	original.ready = time.Time{}
 	rows := original.keyboard().InlineKeyboard
-	if len(rows) != 9 || len(rows[8]) != 1 || rows[8][0].Text != "换图" {
+	if len(rows) != 4 || len(rows[3]) != 1 || rows[3][0].Text != "换图" {
 		t.Fatal("bad layout")
 	}
-	for i := range 24 {
+	for i := range 9 {
 		row := rows[i/3]
 		if len(row) != 3 || row[i%3].Text != original.choices[i] {
 			t.Fatal("bad label", i)

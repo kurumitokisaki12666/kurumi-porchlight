@@ -105,15 +105,15 @@ func TestHostJourney(t *testing.T) {
 	getKey := func() string {
 		r := take("sendAnimation")
 		var kb models.InlineKeyboardMarkup
-		if json.Unmarshal([]byte(r.markup), &kb) != nil || len(kb.InlineKeyboard) != 9 || !strings.Contains(r.markup, "换图") {
+		if json.Unmarshal([]byte(r.markup), &kb) != nil || len(kb.InlineKeyboard) != 4 || !strings.Contains(r.markup, "换图") {
 			t.Fatal(r)
 		}
-		for _, row := range kb.InlineKeyboard[:8] {
+		for _, row := range kb.InlineKeyboard[:3] {
 			if len(row) != 3 || len(row[2].Text) != 6 || len(row[0].Text) != 6 || len(row[1].Text) != 6 {
 				t.Fatal(row)
 			}
 		}
-		return kb.InlineKeyboard[7][2].CallbackData
+		return kb.InlineKeyboard[2][2].CallbackData
 	}
 	old := getKey()
 	h.Run("UPDATE users SET verified_until=?,verify_fails=1 WHERE user_id=42", time.Now().Add(time.Hour).UnixMilli())

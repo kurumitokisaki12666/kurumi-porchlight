@@ -33,8 +33,8 @@ func shuffle[T any](b []T) {
 	}
 }
 
-const ChoiceCount = 24
 const Columns = 3
+const ChoiceCount = Columns * Columns
 
 // Give each position two distinct glyphs. Keep similar letter pairs out
 // of the same slot, so matching the whole string stays practical.
@@ -55,25 +55,53 @@ func glyphPairs() [Length][2]byte {
 	return pairs
 }
 
-// Eight three-bit prefixes each get three distinct suffixes. Flipping
-// exactly two bits preserves parity so no two answers differ by one glyph.
-// Choose the target only after building and shuffling the entire grid.
+// Choose three distinct halves from the four even-parity patterns.
+// Any two halves differ in exactly two positions.
+func halves(pairs [][2]byte) [Columns]string {
+	patterns := []int{0b000, 0b011, 0b101, 0b110}
+	shuffle(patterns)
+	var out [Columns]string
+	for i := range out {
+		var part [Length / 2]byte
+		for j, pair := range pairs {
+			part[j] = pair[(patterns[i]>>j)&1]
+		}
+		out[i] = string(part[:])
+	}
+	return out
+}
+
+// Every prefix and suffix appears three times, irrespective of the target.
 func problem() ([ChoiceCount]string, int) {
 	pairs := glyphPairs()
+	left, right := halves(pairs[:Length/2]), halves(pairs[Length/2:])
 	var choices [ChoiceCount]string
-	for prefix := range 8 {
-		for k, flip := range [...]int{0b011, 0b101, 0b110} {
-			suffix := prefix ^ flip
-			var code [Length]byte
-			for j := range 3 {
-				code[j] = pairs[j][(prefix>>j)&1]
-				code[j+3] = pairs[j+3][(suffix>>j)&1]
-			}
-			choices[3*prefix+k] = string(code[:])
+	for i, prefix := range left {
+		for j, suffix := range right {
+			choices[i*Columns+j] = prefix + suffix
 		}
 	}
-	shuffle(choices[:])
+	// Avoid displaying a complete prefix or suffix group on one line.
+	for {
+		shuffle(choices[:])
+		if mixedGrid(choices) {
+			break
+		}
+	}
 	return choices, pick(len(choices))
+}
+
+func mixedGrid(grid [ChoiceCount]string) bool {
+	for i := range Columns {
+		for _, start := range []int{0, Length / 2} {
+			half := func(n int) string { return grid[n][start : start+Length/2] }
+			row := i * Columns
+			if half(row) == half(row+1) && half(row) == half(row+2) || half(i) == half(i+Columns) && half(i) == half(i+2*Columns) {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func New() ([]byte, [ChoiceCount]string, int, error) {
