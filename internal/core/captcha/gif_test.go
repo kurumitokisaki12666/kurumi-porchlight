@@ -85,28 +85,61 @@ func TestAnimation(t *testing.T) {
 
 func TestTemporalOcclusion(t *testing.T) {
 	const frames = 16
-	for offset := 0; offset < Length; offset++ {
+	for startHalf := 0; startHalf < 2; startHalf++ {
 		visible := make([]int, Length)
 		for f := 0; f < frames; f++ {
-			pair := occludedPair(f, offset)
-			if pair[0] == pair[1] {
-				t.Fatalf("offset=%d frame=%d: occluded indices must be distinct: %v", offset, f, pair)
+			set := occludedSet(f, startHalf)
+			isHidden := map[int]bool{set[0]: true, set[1]: true, set[2]: true}
+			if len(isHidden) != 3 {
+				t.Fatalf("startHalf=%d frame=%d: occluded indices must be 3 distinct slots: %v", startHalf, f, set)
 			}
-			hidden := 0
+			leftVis, rightVis := 0, 0
 			for i := 0; i < Length; i++ {
-				if i == pair[0] || i == pair[1] {
-					hidden++
-				} else {
+				if !isHidden[i] {
 					visible[i]++
+					if i < Length/2 {
+						leftVis++
+					} else {
+						rightVis++
+					}
 				}
 			}
-			if hidden != 2 {
-				t.Fatalf("offset=%d frame=%d: expected exactly 2 hidden chars, got %d", offset, f, hidden)
+			if leftVis > 1 && rightVis > 1 {
+				t.Fatalf("startHalf=%d frame=%d: both halves exposed >1 char (%d/%d)", startHalf, f, leftVis, rightVis)
 			}
 		}
 		for i, v := range visible {
-			if v < 4 || v < 10 {
-				t.Fatalf("offset=%d char=%d: expected >=10 visible frames out of %d, got %d", offset, i, frames, v)
+			if v < 8 {
+				t.Fatalf("startHalf=%d char=%d: expected >=8 visible frames out of %d, got %d", startHalf, i, frames, v)
+			}
+		}
+	}
+
+	// Simulate an attacker filtering all 9 choices using every visible char of a single frame.
+	for range 300 {
+		choices, answerIdx := problem()
+		answer := choices[answerIdx]
+		for startHalf := 0; startHalf < 2; startHalf++ {
+			for f := 0; f < frames; f++ {
+				set := occludedSet(f, startHalf)
+				isHidden := map[int]bool{set[0]: true, set[1]: true, set[2]: true}
+				remaining := 0
+				for _, c := range choices {
+					match := true
+					for pos := 0; pos < Length; pos++ {
+						if !isHidden[pos] && c[pos] != answer[pos] {
+							match = false
+							break
+						}
+					}
+					if match {
+						remaining++
+					}
+				}
+				if remaining < 2 {
+					t.Fatalf("startHalf=%d frame=%d: single frame narrowed choices to %d (answer=%q choices=%v)",
+						startHalf, f, remaining, answer, choices)
+				}
 			}
 		}
 	}

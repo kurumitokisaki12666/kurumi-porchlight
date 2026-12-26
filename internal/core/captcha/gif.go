@@ -162,13 +162,20 @@ func abs(x int) int {
 	return x
 }
 
-// occludedPair returns the two well-separated character slots hidden on frame f.
-// Rotating by offset mod Length with spacing Length/2 hides exactly 2 characters
-// in every frame while keeping each character clearly visible in >= 10 of 16 frames.
-func occludedPair(frame, offset int) [2]int {
-	a := (frame + offset) % Length
-	b := (a + Length/2) % Length
-	return [2]int{a, b}
+// occludedSet returns the three character slots hidden on frame f.
+// Because the 3x3 option grid uses an even-parity 3-bit code per half (any two
+// distinct halves differ in exactly 2 positions), revealing 2 bits uniquely
+// identifies a half, and even an answer-independent 2+1 split leaks a unique
+// minority bit on 1/3 of answers. Hiding one full half per frame (4-frame blocks
+// of 480ms across 16 frames) leaves 0 visible positions in the hidden half and
+// exactly 3 indistinguishable candidates out of 9 on every single frame (with
+// zero position side-channel), while keeping every char visible in 8/16 frames.
+func occludedSet(frame, startHalf int) [3]int {
+	half := ((frame / 4) + startHalf) % 2
+	if half == 0 {
+		return [3]int{0, 1, 2}
+	}
+	return [3]int{3, 4, 5}
 }
 
 func render(text string) ([]byte, error) {
@@ -203,16 +210,16 @@ func render(text string) ([]byte, error) {
 	anim := &gif.GIF{}
 	const frames = 16
 	seed := pick(width)
-	occlOffset := pick(Length)
+	startHalf := pick(2)
 	for f := 0; f < frames; f++ {
-		hidden := occludedPair(f, occlOffset)
+		hidden := occludedSet(f, startHalf)
 		base := image.NewPaletted(bounds, inks)
 		for i, ch := range chars {
 			sp := specs[i]
-			if i == hidden[0] || i == hidden[1] {
-				// Skip drawing the occluded glyph completely so no single frame contains
-				// all 6 characters, and place decoy strokes using ink index 1 so overlay()
-				// blends them seamlessly with the existing palette and moving slits.
+			if i == hidden[0] || i == hidden[1] || i == hidden[2] {
+				// Skip drawing the occluded glyph completely so no single frame can
+				// deduce the full 6-char answer, and place decoy strokes using ink
+				// index 1 so overlay() blends them with the existing palette and slits.
 				line(base, sp.cx-12, sp.cy-10, sp.cx+12, sp.cy+10, 4)
 				line(base, sp.cx-12, sp.cy+10, sp.cx+12, sp.cy-10, 4)
 				line(base, sp.cx-14, sp.cy, sp.cx+14, sp.cy, 5)
