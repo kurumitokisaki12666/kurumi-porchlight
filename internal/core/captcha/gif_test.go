@@ -66,7 +66,16 @@ func TestAnimation(t *testing.T) {
 		if e != nil || len(g.Image) != 16 || bytes.Equal(g.Image[0].Pix, g.Image[1].Pix) {
 			t.Fatal("invalid animation", e)
 		}
-		for _, frame := range g.Image {
+		if g.LoopCount != 0 {
+			t.Fatalf("expected LoopCount=0 (infinite), got %d", g.LoopCount)
+		}
+		for fi, frame := range g.Image {
+			if frame.Bounds().Dx() != 268 || frame.Bounds().Dy() != 104 {
+				t.Fatalf("frame %d expected 268x104, got %v", fi, frame.Bounds())
+			}
+			if g.Delay[fi] != 12 {
+				t.Fatalf("frame %d expected delay=12 (120ms), got %d", fi, g.Delay[fi])
+			}
 			seen := map[uint8]bool{}
 			for _, v := range frame.Pix {
 				seen[v] = true
@@ -84,45 +93,52 @@ func TestAnimation(t *testing.T) {
 }
 
 func TestTemporalOcclusion(t *testing.T) {
-	const frames = 16
-	for startHalf := 0; startHalf < 2; startHalf++ {
-		visible := make([]int, Length)
-		for f := 0; f < frames; f++ {
-			set := occludedSet(f, startHalf)
-			isHidden := map[int]bool{set[0]: true, set[1]: true, set[2]: true}
-			if len(isHidden) != 3 {
-				t.Fatalf("startHalf=%d frame=%d: occluded indices must be 3 distinct slots: %v", startHalf, f, set)
-			}
-			leftVis, rightVis := 0, 0
-			for i := 0; i < Length; i++ {
-				if !isHidden[i] {
-					visible[i]++
-					if i < Length/2 {
-						leftVis++
-					} else {
-						rightVis++
-					}
-				}
-			}
-			if leftVis > 1 && rightVis > 1 {
-				t.Fatalf("startHalf=%d frame=%d: both halves exposed >1 char (%d/%d)", startHalf, f, leftVis, rightVis)
-			}
-		}
-		for i, v := range visible {
-			if v < 8 {
-				t.Fatalf("startHalf=%d char=%d: expected >=8 visible frames out of %d, got %d", startHalf, i, frames, v)
-			}
+	// Verify independent block geometry: adjacent blocks keep >= minBlockGapPx even under max jitter (+/-1px).
+	for i := 0; i < Length-1; i++ {
+		_, _, x1, _ := blockBounds(39+slotPitch*i+1, 52)
+		x0Next, _, _, _ := blockBounds(39+slotPitch*(i+1)-1, 52)
+		if gap := x0Next - x1; gap < minBlockGapPx {
+			t.Fatalf("adjacent block gap %dpx < %dpx between slot %d and %d", gap, minBlockGapPx, i, i+1)
 		}
 	}
 
-	// Simulate an attacker filtering all 9 choices using every visible char of a single frame.
 	for range 300 {
 		choices, answerIdx := problem()
 		answer := choices[answerIdx]
-		for startHalf := 0; startHalf < 2; startHalf++ {
-			for f := 0; f < frames; f++ {
-				set := occludedSet(f, startHalf)
+		for startPhase := 0; startPhase < frameCount/2; startPhase++ {
+			sched := occlusionSchedule(choices, answerIdx, startPhase)
+			visible := make([]int, Length)
+			occluded := make([]int, Length)
+			prevSplit := -1
+			for f := 0; f < frameCount; f++ {
+				set := sched[f]
 				isHidden := map[int]bool{set[0]: true, set[1]: true, set[2]: true}
+				if len(isHidden) != 3 {
+					t.Fatalf("phase=%d frame=%d: expected 3 distinct hidden blocks, got %v", startPhase, f, set)
+				}
+				leftHide, rightHide := 0, 0
+				for i := 0; i < Length; i++ {
+					if isHidden[i] {
+						occluded[i]++
+						if i < Length/2 {
+							leftHide++
+						} else {
+							rightHide++
+						}
+					} else {
+						visible[i]++
+					}
+				}
+				if !((leftHide == 2 && rightHide == 1) || (leftHide == 1 && rightHide == 2)) {
+					t.Fatalf("phase=%d frame=%d: expected 2+1 or 1+2 split, got %d+%d", startPhase, f, leftHide, rightHide)
+				}
+				if f%2 == 0 {
+					if prevSplit == leftHide {
+						t.Fatalf("phase=%d frame=%d: consecutive pairs did not alternate 2+1 / 1+2", startPhase, f)
+					}
+					prevSplit = leftHide
+				}
+				// Attacker filters all 9 choices using every visible char on this single frame.
 				remaining := 0
 				for _, c := range choices {
 					match := true
@@ -137,8 +153,16 @@ func TestTemporalOcclusion(t *testing.T) {
 					}
 				}
 				if remaining < 2 {
-					t.Fatalf("startHalf=%d frame=%d: single frame narrowed choices to %d (answer=%q choices=%v)",
-						startHalf, f, remaining, answer, choices)
+					t.Fatalf("phase=%d frame=%d: single frame narrowed choices to %d (answer=%q choices=%v)",
+						startPhase, f, remaining, answer, choices)
+				}
+			}
+			for i := 0; i < Length; i++ {
+				if occluded[i] == 0 {
+					t.Fatalf("phase=%d slot=%d was never occluded across 16 frames", startPhase, i)
+				}
+				if visible[i] < 6 {
+					t.Fatalf("phase=%d slot=%d visible only %d/16 frames, want >=6", startPhase, i, visible[i])
 				}
 			}
 		}

@@ -106,7 +106,7 @@ func mixedGrid(grid [ChoiceCount]string) bool {
 
 func New() ([]byte, [ChoiceCount]string, int, error) {
 	choices, answer := problem()
-	data, err := render(choices[answer])
+	data, err := renderChallenge(choices, answer)
 	return data, choices, answer, err
 }
 
@@ -140,7 +140,15 @@ var paths = map[rune][][]int{
 	'@': {{21, 34, 12, 36, 2, 32, -2, 23, -2, 11, 4, 2, 15, 0, 24, 5, 27, 15, 24, 24, 18, 25, 18, 11, 11, 10, 6, 16, 7, 23, 12, 25, 18, 20}},
 }
 
-const height = 104
+const (
+	height        = 104
+	frameCount    = 16
+	frameDelayCS  = 12
+	slotPitch     = 38
+	blockHalfW    = 13 // 27px wide block on 38px pitch => >= 9px gap even with +-1px jitter
+	blockHalfH    = 18
+	minBlockGapPx = 4
+)
 
 func line(im *image.Paletted, x, y, u, v, w int) {
 	steps := max(1, abs(u-x), abs(v-y))
@@ -162,25 +170,136 @@ func abs(x int) int {
 	return x
 }
 
-// occludedSet returns the three character slots hidden on frame f.
-// Because the 3x3 option grid uses an even-parity 3-bit code per half (any two
-// distinct halves differ in exactly 2 positions), revealing 2 bits uniquely
-// identifies a half, and even an answer-independent 2+1 split leaks a unique
-// minority bit on 1/3 of answers. Hiding one full half per frame (4-frame blocks
-// of 480ms across 16 frames) leaves 0 visible positions in the hidden half and
-// exactly 3 indistinguishable candidates out of 9 on every single frame (with
-// zero position side-channel), while keeping every char visible in 8/16 frames.
-func occludedSet(frame, startHalf int) [3]int {
-	half := ((frame / 4) + startHalf) % 2
-	if half == 0 {
-		return [3]int{0, 1, 2}
+// halfAnalysis extracts the two safe positions (where the target shares its glyph
+// with one other distinct half) and the single unique minority position for a half.
+// Exposing one safe position always matches 2 of 3 halves with uniform 1/2 posterior.
+func halfAnalysis(choices [ChoiceCount]string, answerIdx, start int) (safe [2]int, minority int) {
+	answerHalf := choices[answerIdx][start : start+Length/2]
+	seen := map[string]bool{}
+	var halvesList []string
+	for _, c := range choices {
+		h := c[start : start+Length/2]
+		if !seen[h] {
+			seen[h] = true
+			halvesList = append(halvesList, h)
+		}
 	}
-	return [3]int{3, 4, 5}
+	if len(halvesList) != Columns {
+		return [2]int{0, 1}, 2
+	}
+	sIdx := 0
+	for pos := 0; pos < Length/2; pos++ {
+		matches := 0
+		for _, h := range halvesList {
+			if h[pos] == answerHalf[pos] {
+				matches++
+			}
+		}
+		if matches >= 2 && sIdx < 2 {
+			safe[sIdx] = pos
+			sIdx++
+		} else {
+			minority = pos
+		}
+	}
+	return safe, minority
+}
+
+// occlusionSchedule builds the 16-frame schedule of 3 independent hidden indices.
+// Frames alternate every 2 frames between (left 2 hidden + right 1 hidden) and
+// (left 1 hidden + right 2 hidden). In the 2-hidden half, only a safe position is
+// exposed, so every single frame yields exactly 2 indistinguishable candidates out
+// of 9 (Bayes-optimal uniform 50/50 posterior) while covering all 6 positions and
+// keeping every character visible in >= 6 of 16 frames.
+func occlusionSchedule(choices [ChoiceCount]string, answerIdx, startPhase int) [frameCount][3]int {
+	leftSafe, leftMin := halfAnalysis(choices, answerIdx, 0)
+	rightSafe, rightMin := halfAnalysis(choices, answerIdx, Length/2)
+	// Rotate single hidden slot in the 2-visible half across all 3 positions while
+	// minimizing extra hides on the minority slot (hidden only once per 4 rounds).
+	leftSingle := [4]int{(leftMin + 1) % 3, (leftMin + 2) % 3, leftMin, (leftMin + 1) % 3}
+	rightSingle := [4]int{(rightMin + 1) % 3, (rightMin + 2) % 3, rightMin, (rightMin + 1) % 3}
+
+	var sched [frameCount][3]int
+	for pair := 0; pair < frameCount/2; pair++ {
+		step := (pair + startPhase) % (frameCount / 2)
+		round := step / 2
+		var hidden [3]int
+		if step%2 == 0 {
+			// Left 2 hidden + Right 1 hidden (expose one safe slot on the left).
+			showL := leftSafe[round%2]
+			k := 0
+			for p := 0; p < 3; p++ {
+				if p != showL {
+					hidden[k] = p
+					k++
+				}
+			}
+			hidden[2] = Length/2 + rightSingle[round%4]
+		} else {
+			// Left 1 hidden + Right 2 hidden (expose one safe slot on the right).
+			hidden[0] = leftSingle[round%4]
+			showR := rightSafe[round%2]
+			k := 1
+			for p := 0; p < 3; p++ {
+				if p != showR {
+					hidden[k] = Length/2 + p
+					k++
+				}
+			}
+		}
+		sched[pair*2] = hidden
+		sched[pair*2+1] = hidden
+	}
+	return sched
+}
+
+// blockBounds returns the clipped pixel rectangle [x0, x1] x [y0, y1] of an
+// independent single-character occlusion block centered at (cx, cy).
+func blockBounds(cx, cy int) (x0, y0, x1, y1 int) {
+	return cx - blockHalfW, cy - blockHalfH, cx + blockHalfW, cy + blockHalfH
+}
+
+func drawOccludedBlock(im *image.Paletted, cx, cy int) {
+	x0, y0, x1, y1 := blockBounds(cx, cy)
+	// Crisp single-pixel border + interior X + center cross bars strictly inside
+	// [x0, x1] x [y0, y1] so adjacent blocks always keep >= 9px gap.
+	for x := x0; x <= x1; x++ {
+		im.SetColorIndex(x, y0, 1)
+		im.SetColorIndex(x, y1, 1)
+		im.SetColorIndex(x, cy, 1)
+		if (x-x0)%4 == 0 {
+			for y := y0 + 2; y <= y1-2; y += 4 {
+				im.SetColorIndex(x, y, 1)
+			}
+		}
+	}
+	for y := y0; y <= y1; y++ {
+		im.SetColorIndex(x0, y, 1)
+		im.SetColorIndex(x1, y, 1)
+		t := float64(y-y0) / float64(y1-y0)
+		dx1 := x0 + int(math.Round(t*float64(x1-x0)))
+		dx2 := x1 - int(math.Round(t*float64(x1-x0)))
+		im.SetColorIndex(dx1, y, 1)
+		im.SetColorIndex(dx2, y, 1)
+		if dx1+1 <= x1 {
+			im.SetColorIndex(dx1+1, y, 1)
+		}
+		if dx2-1 >= x0 {
+			im.SetColorIndex(dx2-1, y, 1)
+		}
+	}
 }
 
 func render(text string) ([]byte, error) {
+	choices, answerIdx := problem()
+	choices[answerIdx] = text
+	return renderChallenge(choices, answerIdx)
+}
+
+func renderChallenge(choices [ChoiceCount]string, answerIdx int) ([]byte, error) {
+	text := choices[answerIdx]
 	chars := []rune(text)
-	width := len(chars)*38 + 40
+	width := len(chars)*slotPitch + 40
 	bounds := image.Rect(0, 0, width, height)
 
 	type glyphSpec struct {
@@ -194,7 +313,7 @@ func render(text string) ([]byte, error) {
 			angle /= 2
 		}
 		specs[i] = glyphSpec{
-			cx:    39 + 38*i + pick(3) - 1,
+			cx:    39 + slotPitch*i + pick(3) - 1,
 			cy:    52 + pick(11) - 5,
 			angle: angle,
 		}
@@ -207,22 +326,17 @@ func render(text string) ([]byte, error) {
 	}
 	ax, ay := 3.2+float64(pick(61))/100, 3.8+float64(pick(71))/100
 	phase := float64(pick(628)) / 100
-	anim := &gif.GIF{}
-	const frames = 16
+	anim := &gif.GIF{LoopCount: 0}
 	seed := pick(width)
-	startHalf := pick(2)
-	for f := 0; f < frames; f++ {
-		hidden := occludedSet(f, startHalf)
+	startPhase := pick(frameCount / 2)
+	sched := occlusionSchedule(choices, answerIdx, startPhase)
+	for f := 0; f < frameCount; f++ {
+		hidden := sched[f]
 		base := image.NewPaletted(bounds, inks)
 		for i, ch := range chars {
 			sp := specs[i]
 			if i == hidden[0] || i == hidden[1] || i == hidden[2] {
-				// Skip drawing the occluded glyph completely so no single frame can
-				// deduce the full 6-char answer, and place decoy strokes using ink
-				// index 1 so overlay() blends them with the existing palette and slits.
-				line(base, sp.cx-12, sp.cy-10, sp.cx+12, sp.cy+10, 4)
-				line(base, sp.cx-12, sp.cy+10, sp.cx+12, sp.cy-10, 4)
-				line(base, sp.cx-14, sp.cy, sp.cx+14, sp.cy, 5)
+				drawOccludedBlock(base, sp.cx, sp.cy)
 				continue
 			}
 			s, c := math.Sincos(float64(sp.angle) * math.Pi / 180)
@@ -240,7 +354,7 @@ func render(text string) ([]byte, error) {
 		}
 
 		im := image.NewPaletted(bounds, inks)
-		t := 2 * math.Pi * float64(f) / frames
+		t := 2 * math.Pi * float64(f) / frameCount
 		dx := make([]int, height)
 		for y := range dx {
 			dx[y] = int(math.Round(ax * math.Sin(float64(y)/13+phase+.65*math.Sin(t))))
@@ -277,7 +391,7 @@ func render(text string) ([]byte, error) {
 		}
 		overlay(im, t, seed)
 		anim.Image = append(anim.Image, im)
-		anim.Delay = append(anim.Delay, 12)
+		anim.Delay = append(anim.Delay, frameDelayCS)
 	}
 	var buf bytes.Buffer
 	err := gif.EncodeAll(&buf, anim)
