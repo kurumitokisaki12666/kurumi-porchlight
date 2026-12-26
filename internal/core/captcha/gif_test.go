@@ -82,3 +82,33 @@ func TestAnimation(t *testing.T) {
 		}
 	}
 }
+
+func TestTemporalOcclusion(t *testing.T) {
+	const frames = 16
+	for offset := 0; offset < Length; offset++ {
+		visible := make([]int, Length)
+		for f := 0; f < frames; f++ {
+			pair := occludedPair(f, offset)
+			if pair[0] == pair[1] {
+				t.Fatalf("offset=%d frame=%d: occluded indices must be distinct: %v", offset, f, pair)
+			}
+			hidden := 0
+			for i := 0; i < Length; i++ {
+				if i == pair[0] || i == pair[1] {
+					hidden++
+				} else {
+					visible[i]++
+				}
+			}
+			if hidden != 2 {
+				t.Fatalf("offset=%d frame=%d: expected exactly 2 hidden chars, got %d", offset, f, hidden)
+			}
+		}
+		for i, v := range visible {
+			if v < 4 || v < 10 {
+				t.Fatalf("offset=%d char=%d: expected >=10 visible frames out of %d, got %d", offset, i, frames, v)
+			}
+		}
+	}
+}
+

@@ -162,30 +162,37 @@ func abs(x int) int {
 	return x
 }
 
+// occludedPair returns the two well-separated character slots hidden on frame f.
+// Rotating by offset mod Length with spacing Length/2 hides exactly 2 characters
+// in every frame while keeping each character clearly visible in >= 10 of 16 frames.
+func occludedPair(frame, offset int) [2]int {
+	a := (frame + offset) % Length
+	b := (a + Length/2) % Length
+	return [2]int{a, b}
+}
+
 func render(text string) ([]byte, error) {
 	chars := []rune(text)
 	width := len(chars)*38 + 40
 	bounds := image.Rect(0, 0, width, height)
-	base := image.NewPaletted(bounds, inks)
+
+	type glyphSpec struct {
+		cx, cy int
+		angle  int
+	}
+	specs := make([]glyphSpec, len(chars))
 	for i, ch := range chars {
 		angle := pick(61) - 30
 		if strings.ContainsRune(symbols, ch) {
 			angle /= 2
 		}
-		s, c := math.Sincos(float64(angle) * math.Pi / 180)
-		cx, cy := 39+38*i+pick(3)-1, 52+pick(11)-5
-		for _, p := range paths[ch] {
-			var x, y int
-			for j := 0; j < len(p); j += 2 {
-				dx, dy := float64(p[j]-12), float64(p[j+1]-18)
-				u, v := cx+int(math.Round(c*dx-s*dy)), cy+int(math.Round(s*dx+c*dy))
-				if j > 0 {
-					line(base, x, y, u, v, 5)
-				}
-				x, y = u, v
-			}
+		specs[i] = glyphSpec{
+			cx:    39 + 38*i + pick(3) - 1,
+			cy:    52 + pick(11) - 5,
+			angle: angle,
 		}
 	}
+
 	type ring struct{ x, y, r int }
 	var rings [6]ring
 	for i := range rings {
@@ -196,7 +203,35 @@ func render(text string) ([]byte, error) {
 	anim := &gif.GIF{}
 	const frames = 16
 	seed := pick(width)
+	occlOffset := pick(Length)
 	for f := 0; f < frames; f++ {
+		hidden := occludedPair(f, occlOffset)
+		base := image.NewPaletted(bounds, inks)
+		for i, ch := range chars {
+			sp := specs[i]
+			if i == hidden[0] || i == hidden[1] {
+				// Skip drawing the occluded glyph completely so no single frame contains
+				// all 6 characters, and place decoy strokes using ink index 1 so overlay()
+				// blends them seamlessly with the existing palette and moving slits.
+				line(base, sp.cx-12, sp.cy-10, sp.cx+12, sp.cy+10, 4)
+				line(base, sp.cx-12, sp.cy+10, sp.cx+12, sp.cy-10, 4)
+				line(base, sp.cx-14, sp.cy, sp.cx+14, sp.cy, 5)
+				continue
+			}
+			s, c := math.Sincos(float64(sp.angle) * math.Pi / 180)
+			for _, p := range paths[ch] {
+				var x, y int
+				for j := 0; j < len(p); j += 2 {
+					dx, dy := float64(p[j]-12), float64(p[j+1]-18)
+					u, v := sp.cx+int(math.Round(c*dx-s*dy)), sp.cy+int(math.Round(s*dx+c*dy))
+					if j > 0 {
+						line(base, x, y, u, v, 5)
+					}
+					x, y = u, v
+				}
+			}
+		}
+
 		im := image.NewPaletted(bounds, inks)
 		t := 2 * math.Pi * float64(f) / frames
 		dx := make([]int, height)
